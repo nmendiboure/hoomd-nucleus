@@ -1,0 +1,130 @@
+# hoomd-nucleus — mitotic yeast nucleus polymer model
+# Generates individual Hi-C contact maps for Genomatch inter-cell variability.
+#
+# Biology: S. cerevisiae nucleus in G2/mitosis (Rabl configuration)
+#   - 16 chromosomes, all centromeres tethered to the SPB
+#   - Telomeres anchored to nuclear envelope
+#   - Chr XII rDNA forms the nucleolus (~30% of nuclear volume)
+#
+# Units: Lennard-Jones reduced units throughout
+#   sigma   = 1  (bead diameter, physical: ~30 nm at 5 kb/bead)
+#   epsilon = 1  (energy unit, physical: ~1 kT at 300 K)
+#   tau     = 1  (time unit, derived)
+
+# ─── Reproducibility ──────────────────────────────────────────────────────────
+seed: 42
+
+# ─── Genomic resolution ───────────────────────────────────────────────────────
+# 1 bead = bin_size base pairs.
+# 5000 bp (5 kb) matches Genomatch default resolution → direct bead→bin mapping.
+# Total beads: ~2 420 for the 16 S. cerevisiae chromosomes + 1 SPB particle.
+bin_size: 5000  # bp/bead
+
+# ─── Nuclear geometry ─────────────────────────────────────────────────────────
+# S. cerevisiae nucleus radius ~500 nm. At bead_length=30 nm: R = 500/30 ≈ 16.6 σ.
+# Reference: Jorgensen et al. 2007 (nuclear radius by microscopy).
+nucleus_radius: 16.6  # σ
+
+# SPB position: fraction of nucleus_radius from center along -X axis.
+# The SPB is embedded in the nuclear envelope (slightly inset from the wall).
+spb_wall_fraction: 0.95  # SPB at 0.95 × R from nucleus center
+
+# ─── Physical units (for time conversion in output logs) ──────────────────────
+# Physical size of 1 bead. At 5 kb: chromatin ≈ 5000 bp × 0.34 nm/bp / ~6x compaction = ~280 nm
+# but effective bead diameter (excluded volume) is roughly equal to Kuhn length ≈ 30 nm.
+bead_length: 30.0e-9  # meters
+bead_mass:    5.0e-9  # kg
+temperature:  300.0   # Kelvin
+
+# ─── FENE bond (chain connectivity) ──────────────────────────────────────────
+# Finitely Extensible Nonlinear Elastic bond with WCA repulsion.
+# Standard Kremer-Grest polymer model parameters.
+# K=30 kT/σ² sets a stiff backbone; R0=1.5 σ limits maximum extension to 50% beyond equilibrium.
+# Biological meaning: the chromatin fiber is effectively inextensible at these scales.
+k_fene:  30.0  # kT/σ²
+r0_fene:  1.5  # σ (maximum extension)
+
+# ─── Harmonic angle (bending rigidity → persistence length) ──────────────────
+# Controls the stiffness of the chromatin fiber backbone.
+# k_angle = 0   → freely-jointed chain (Rouse), P(s) ~ s^{-1.5}
+# k_angle ~ 2   → semi-flexible chain,          P(s) ~ s^{-1.0} (interphase-like)
+# k_angle ~ 10  → near-rigid rod,               P(s) flat at short range
+#
+# Physical: 30-nm chromatin fiber has persistence length Lp ≈ 50-200 nm ≈ 2-7 beads at 5 kb.
+# k_angle = kT × Lp / (bond_length) ≈ 1 × (3 beads) / 1 = 3 kT → start at 2, calibrate upward.
+#
+# PRIMARY CALIBRATION TARGET: adjust until simulated P(s) matches experimental P(s) slope.
+k_angle:     2.0   # kT
+theta0_angle: 180.0  # degrees (straight chain at equilibrium)
+
+# ─── Excluded volume (WCA — Weeks-Chandler-Andersen) ─────────────────────────
+# Purely repulsive Lennard-Jones potential truncated at r_cut = 2^(1/6) σ ≈ 1.122 σ.
+# Prevents bead overlap. No free parameters — do not change.
+lj_epsilon: 1.0  # kT
+lj_sigma:   1.0  # σ
+
+# ─── Centromere–SPB tether ─────────────────────────────────────────────────
+# In G2/mitosis, all 16 centromeres are attached to the SPB via kinetochore
+# microtubules (Guacci et al. 1997, Jin et al. 1998). This creates the Rabl
+# configuration: centromeres clustered near one nuclear pole.
+# Harmonic spring between each centromere bead and the SPB particle.
+# Higher k → tighter clustering (more rigid kinetochore fibers).
+# SECONDARY CALIBRATION TARGET: adjust until simulated centromere cluster radius
+# matches FISH data (~200-400 nm from SPB, Heun et al. 2001).
+k_centromere: 20.0  # kT/σ²
+
+# ─── Telomere surface confinement ─────────────────────────────────────────────
+# Telomeres in S. cerevisiae are anchored to the nuclear envelope via
+# Ku70/Ku80 and Sir4 interactions (Gotta et al. 1996, Hediger et al. 2002).
+# Modeled via RATTLE constraint to the sphere surface (same as hoomd-meiosis).
+# k_telomere is only used if RATTLE is replaced by a soft harmonic wall.
+k_telomere: 10.0  # kT/σ²
+
+# ─── Nucleolus — rDNA self-attraction ─────────────────────────────────────────
+# The ~150 rDNA repeats on Chr XII form the nucleolus, a liquid-like
+# phase-separated compartment occupying ~25-30% of nuclear volume.
+# Modeled as an attractive LJ well between rDNA-type beads only.
+# epsilon_nucleolus > 1 kT drives phase separation (self-attraction overcomes entropy).
+# r_cut_nucleolus > 2^(1/6) σ to include the attractive region of LJ.
+#
+# TERTIARY CALIBRATION TARGET: adjust until rDNA gyration radius matches
+# microscopy (nucleolus diameter ≈ 600-800 nm → ~20-26 σ).
+epsilon_nucleolus: 3.0  # kT (attractive well depth)
+r_cut_nucleolus:   2.5  # σ  (range of attraction)
+
+# ─── Hi-C calibration input ───────────────────────────────────────────────────
+# Experimental Hi-C map used to calibrate polymer parameters.
+# Supported formats: .cool (single resolution) or .mcool (multi-resolution).
+# Set to null to skip calibration and run production directly.
+hic_input: null
+# hic_input: "/path/to/data/yeast_g2_hic.mcool"
+
+# Resolution to extract from .mcool. Ignored for single-resolution .cool files.
+# Should match bin_size above for direct comparison.
+hic_resolution: 5000  # bp
+
+# Contact cutoff: two beads are in "contact" if their 3D distance < hic_cutoff.
+# Typical range: 1.5–2.5 σ. Must be calibrated alongside force parameters.
+# Physical interpretation: contacts detected within ~cutoff × bead_length nm.
+hic_cutoff: 2.0  # σ
+
+# ─── FIRE energy minimization ─────────────────────────────────────────────────
+# Mandatory step before Langevin dynamics to remove steric overlaps from
+# random initial placement. FIRE = Fast Inertial Relaxation Engine.
+dt_fire:           0.0005
+n_fire_blocks:     200
+n_fire_steps:      1000
+fire_dump_period:  500
+
+# ─── Langevin dynamics (production run) ───────────────────────────────────────
+# Overdamped Langevin (Brownian dynamics): appropriate for chromatin in the
+# viscous nuclear environment (Reynolds number << 1).
+# kT = 1.0 in LJ units throughout.
+dt_langevin:    0.004
+n_equil_steps:  500_000    # equilibration phase (snapshots discarded)
+n_sample_steps: 1_000_000  # production phase (snapshots saved)
+sample_period:  10_000     # save 1 frame per N steps → 100 snapshots default
+
+# ─── Visualization ────────────────────────────────────────────────────────────
+blender:      true  # generate sphere OBJ mesh for OVITO visualization
+notice_level: 3     # HOOMD verbosity: 0=silent, 1=errors, 2=warnings, 3=info

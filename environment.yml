@@ -1,0 +1,21 @@
+name: hoomd-nucleus-env
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - hoomd=6.1.1=*gpu*          # GPU-accelerated HOOMD-blue 3.x API
+  - gsd~=4.2.0
+  - numpy~=2.0
+  - scipy~=1.13
+  - h5py~=3.11
+  - matplotlib~=3.9
+  - tqdm~=4.67
+  - pyyaml~=6.0
+  - ipython
+  - jupyter
+  - notebook
+  - pip
+  - pip:
+    - docopt~=0.6.2
+    - cooler~=0.10              # .cool / .mcool Hi-C file support
+    - bpy==4.2.18               # Blender Python API (for sphere OBJ generation)

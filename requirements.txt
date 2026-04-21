@@ -1,0 +1,26 @@
+# Core simulation
+gsd~=4.2.0
+numpy~=2.0
+scipy~=1.13
+
+# Configuration & CLI
+pyyaml~=6.0
+docopt~=0.6.2
+
+# Hi-C file format (.cool / .mcool)
+cooler~=0.10
+
+# Trajectory analysis
+h5py~=3.11
+
+# Visualisation & progress
+matplotlib~=3.9
+tqdm~=4.67
+
+# Blender integration (headless sphere generation)
+# bpy is installed separately via Blender's bundled Python:
+# do NOT pip install bpy if using system Blender ≥ 4.x
+# bpy==4.2.18  ← only if using standalone Blender Python
+
+# Optional: faster pairwise distance (large trajectories)
+# numba~=0.60
