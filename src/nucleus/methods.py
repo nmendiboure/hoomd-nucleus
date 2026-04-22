@@ -148,26 +148,26 @@ def print_summary(ptc):
     phys_R  = ptc.nucleus_radius * ptc.bead_length * 1e9  # nm
 
     print(f"""
-┌─────────────────────────────────────────────────────────┐
-│              hoomd-nucleus  simulation summary           │
-├─────────────────────────────────────────────────────────┤
-│  Genome:          S. cerevisiae R64, {N_CHROMOSOMES} chromosomes       │
-│  Resolution:      {ptc.bin_size:,} bp/bead                          │
-│  Chromatin beads: {n_beads:,}  (+1 SPB)                   │
-│  Nuclear radius:  {ptc.nucleus_radius:.1f} σ  ≈  {phys_R:.0f} nm                  │
-│  SPB position:    ({ptc.spb_position[0]:.1f}, 0, 0) σ                   │
-├─────────────────────────────────────────────────────────┤
-│  Force field:                                           │
-│    FENE:          k={ptc.k_fene:.0f} kT/σ², R0={ptc.r0_fene:.1f} σ               │
-│    Angle:         k={ptc.k_angle:.1f} kT,  θ0={ptc.theta0_angle:.0f}°                │
-│    rDNA:          ε={ptc.epsilon_nucleolus:.1f} kT,  rc={ptc.r_cut_nucleolus:.1f} σ               │
-│    CEN-SPB:       k={ptc.k_centromere:.0f} kT/σ²                         │
-│    HiC cutoff:    {ptc.hic_cutoff:.1f} σ                               │
-├─────────────────────────────────────────────────────────┤
-│  MD timescales:                                         │
-│    τ_phys:        {ptc.tau_phys:.2e} s/step                    │
-│    Equilibration: {t_equil:.2e} s  ({ptc.n_equil_steps:,} steps)        │
-│    Production:    {t_prod:.2e} s  ({ptc.n_sample_steps:,} steps)       │
-│    Saved frames:  {n_frames}                                    │
-└─────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────────
+│                               hoomd-nucleus  simulation summary                       
+├───────────────────────────────────────────────────────────────────────────────────────
+│  Genome:          S. cerevisiae R64, {N_CHROMOSOMES} chromosomes                      
+│  Resolution:      {ptc.bin_size:,} bp/bead                                            
+│  Chromatin beads: {n_beads:,}  (+1 SPB)                                               
+│  Nuclear radius:  {ptc.nucleus_radius:.1f} σ  ≈  {phys_R:.0f} nm                      
+│  SPB position:    ({ptc.spb_position[0]:.1f}, 0, 0) σ                                 
+├───────────────────────────────────────────────────────────────────────────────────────
+│  Force field:                                                                         
+│    FENE:          k={ptc.k_fene:.0f} kT/σ², R0={ptc.r0_fene:.1f} σ                    
+│    Angle:         k={ptc.k_angle:.1f} kT,  θ0={ptc.theta0_angle:.0f}°                 
+│    rDNA:          ε={ptc.epsilon_nucleolus:.1f} kT,  rc={ptc.r_cut_nucleolus:.1f} σ            
+│    CEN-SPB:       k={ptc.k_centromere:.0f} kT/σ²                                      
+│    HiC cutoff:    {ptc.hic_cutoff:.1f} σ                                              
+├───────────────────────────────────────────────────────────────────────────────────────
+│  MD timescales:                                                                             
+│    τ_phys:        {ptc.tau_phys:.2e} s/step                                           
+│    Equilibration: {t_equil:.2e} s  ({ptc.n_equil_steps:,} steps)                      
+│    Production:    {t_prod:.2e} s  ({ptc.n_sample_steps:,} steps)                      
+│    Saved frames:  {n_frames}                                                          
+└───────────────────────────────────────────────────────────────────────────────────────
 """)

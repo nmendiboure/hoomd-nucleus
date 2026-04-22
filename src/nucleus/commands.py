@@ -1,16 +1,14 @@
 """
 CLI commands for hoomd-nucleus (docopt style, matching hoomd-meiosis).
 
-Usage
------
+Usage:
   nucleus run       --config=FILE [--data=DIR]
   nucleus calibrate --config=FILE --hic=FILE [--resolution=INT] [--trials=INT]
   nucleus hic       --config=FILE --gsd=FILE [--skip=INT]
   nucleus summary   --config=FILE
   nucleus (-h | --help)
 
-Options
--------
+Options:
   --config=FILE      Path to config.yaml                [default: config.yaml]
   --data=DIR         Output directory                   [default: data]
   --hic=FILE         Experimental Hi-C file (.cool or .mcool)
