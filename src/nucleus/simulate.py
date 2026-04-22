@@ -31,7 +31,7 @@ import gsd.hoomd
 from .protocol import Protocol
 from .genome  import get_index_groups, total_n_beads
 from .build   import build_snapshot
-from .forces  import setup_forces
+from .forces  import setup_forces, setup_forces_soft
 from .custom  import DisplayBar, HDF5Writer, RadiusOfGyrationLogger
 from .hic     import compute_hic_ensemble, extract_ensemble_maps, save_ensemble
 from .methods import make_blender_sphere
@@ -64,14 +64,20 @@ def run(config_path: str, base_dir: str = "data"):
     # Copy config to output dir for reproducibility
     shutil.copy(config_path, out_dir / "config.yaml")
 
-    cal_gsd  = out_dir / "calibration.gsd"
-    traj_gsd = out_dir / "trajectory.gsd"
-    hic_npy  = out_dir / "hic_ensemble.npy"
-    hic5_npy = out_dir / "hic_mean.npy"
-    rg_log   = out_dir / "nucleolus_rg.log"
+    initial_gsd = out_dir / "initial.gsd"
+    cal_gsd     = out_dir / "calibration.gsd"
+    traj_gsd    = out_dir / "trajectory.gsd"
+    hic_npy     = out_dir / "hic_ensemble.npy"
+    hic5_npy    = out_dir / "hic_mean.npy"
+    rg_log      = out_dir / "nucleolus_rg.log"
 
     # ── II. Build snapshot ────────────────────────────────────────────────────
     frame, table, groups, n_bins = build_snapshot(ptc)
+    if not initial_gsd.exists():
+        with gsd.hoomd.open(str(initial_gsd), "w") as f:
+            f.append(frame)
+        print(f"  Initial snapshot saved → {initial_gsd}")
+
     spb_idx = total_n_beads(ptc.bin_size)   # last particle is the SPB
 
     if ptc.blender:
@@ -150,28 +156,117 @@ def _fire_minimize(
     spb_filter  = hoomd.filter.Tags([spb_idx])
     chrom_filter= hoomd.filter.SetDifference(all_filter, spb_filter)
 
-    forces = setup_forces(sim, ptc, groups)
+    # ── Pass 1: Soft Gaussian pair potential ──────────────────────────────────
+    # Bounded at r=0, so initial overlaps cannot create force spikes. This
+    # gets pairs roughly to ~σ separation without stressing FENE bonds.
+    forces_soft = setup_forces_soft(sim, ptc, groups)
 
-    fire = hoomd.md.minimize.FIRE(
+    fire_soft = hoomd.md.minimize.FIRE(
         dt          = ptc.dt_fire,
         force_tol   = 1e-2,
         angmom_tol  = 1e-2,
         energy_tol  = 1e-7,
-        forces      = forces,
-        methods     = [hoomd.md.methods.Displacement(filter=chrom_filter)],
+        forces      = forces_soft,
+        methods     = [hoomd.md.methods.DisplacementCapped(
+            filter               = chrom_filter,
+            maximum_displacement = 0.05,
+        )],
     )
-    sim.operations.integrator = fire
+    sim.operations.integrator = fire_soft
 
-    print(f"  FIRE minimization: {ptc.n_fire_blocks} × {ptc.n_fire_steps} steps")
+    print(f"  FIRE pass 1 (soft DPD): {ptc.n_fire_blocks} × {ptc.n_fire_steps} steps")
     for block in range(ptc.n_fire_blocks):
         sim.run(ptc.n_fire_steps)
-        if fire.converged:
-            print(f"    converged at block {block + 1}/{ptc.n_fire_blocks}")
+        if fire_soft.converged:
+            print(f"    soft phase converged at block {block + 1}/{ptc.n_fire_blocks}")
             break
     else:
-        print(f"    WARNING: FIRE did not converge in {ptc.n_fire_blocks} blocks.")
+        print(f"    soft phase did not converge — proceeding to WCA pass anyway.")
 
     sim.operations.integrator = None
+
+    # Diagnostic: report the worst-case bond and pair distances *before*
+    # switching to the hard WCA pair potential. If min_pair < ~0.9σ the WCA
+    # pass will likely blow up — surface this so the failure mode is obvious.
+    _report_state(sim, spb_idx, label="after pass 1")
+
+    # ── Pass 2: Real WCA pair potential ───────────────────────────────────────
+    # Now that pairs are well separated, the hard WCA can converge without
+    # blowing up the bonds. Use a smaller displacement cap for stability and
+    # the equilibration timestep so the result is consistent with production.
+    forces_hard = setup_forces(sim, ptc, groups)
+
+    fire_hard = hoomd.md.minimize.FIRE(
+        dt          = ptc.dt_langevin,
+        force_tol   = 1e-2,
+        angmom_tol  = 1e-2,
+        energy_tol  = 1e-7,
+        forces      = forces_hard,
+        methods     = [hoomd.md.methods.DisplacementCapped(
+            filter               = chrom_filter,
+            maximum_displacement = 0.01,
+        )],
+    )
+    sim.operations.integrator = fire_hard
+
+    print(f"  FIRE pass 2 (WCA):      {ptc.n_fire_blocks} × {ptc.n_fire_steps} steps")
+    for block in range(ptc.n_fire_blocks):
+        sim.run(ptc.n_fire_steps)
+        if fire_hard.converged:
+            print(f"    WCA converged at block {block + 1}/{ptc.n_fire_blocks}")
+            break
+    else:
+        print(f"    WARNING: WCA FIRE did not converge in {ptc.n_fire_blocks} blocks.")
+
+    sim.operations.integrator = None
+
+
+def _report_state(sim: hoomd.Simulation, spb_idx: int, label: str = ""):
+    """
+    Print min inter-bead distance and max bond length from the current state.
+
+    Used as a diagnostic between FIRE passes: if the soft pre-relaxation
+    leaves any pair below ~0.9σ, the hard WCA pass that follows will
+    almost certainly blow up the FENE backbone bonds.
+    """
+    snap = sim.state.get_snapshot()
+    if not snap.communicator.rank == 0:
+        return
+    pos     = np.asarray(snap.particles.position)
+    bond_g  = np.asarray(snap.bonds.group)
+    bond_id = np.asarray(snap.bonds.typeid)
+    bond_ts = list(snap.bonds.types)
+
+    # Max bond length (separated by bond type for clarity)
+    max_per_type = {}
+    for tid, name in enumerate(bond_ts):
+        mask = bond_id == tid
+        if mask.sum() == 0:
+            continue
+        d = np.linalg.norm(pos[bond_g[mask, 0]] - pos[bond_g[mask, 1]], axis=1)
+        max_per_type[name] = float(d.max())
+
+    # Min inter-bead distance excluding the SPB (whose tethers are special).
+    # Brute force is fine here — runs once between FIRE passes.
+    keep = np.arange(pos.shape[0]) != spb_idx
+    p    = pos[keep]
+    n    = p.shape[0]
+    chunk = 4096
+    min_d = np.inf
+    for i0 in range(0, n, chunk):
+        i1 = min(i0 + chunk, n)
+        diff = p[i0:i1, None, :] - p[None, :, :]
+        d2   = (diff * diff).sum(-1)
+        # mask self-distances within this chunk
+        for k in range(i0, i1):
+            d2[k - i0, k] = np.inf
+        m = float(np.sqrt(d2.min()))
+        if m < min_d:
+            min_d = m
+
+    print(f"    [diag {label}] min pair dist = {min_d:.3f} σ")
+    for name, m in max_per_type.items():
+        print(f"    [diag {label}] max '{name}' bond = {m:.3f} σ")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -221,7 +316,7 @@ def _production_run(
                 filter              = telo_filter,
                 kT                  = 1.0,
                 manifold_constraint = sphere_manifold,
-                tol                 = 1e-6,
+                tolerance           = 1e-6,
             ),
         ],
     )
