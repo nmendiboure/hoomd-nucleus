@@ -96,7 +96,7 @@ r_cut_nucleolus:   2.5  # σ  (range of attraction)
 # Experimental Hi-C map used to calibrate polymer parameters.
 # Supported formats: .cool (single resolution) or .mcool (multi-resolution).
 # Set to null to skip calibration and run production directly.
-hic_input: null
+hic_input: /home/nicolas/Documents/projects-src/hoomd-nucleus/data/AD265_AD266_merged_S288c_DSB_chr3_rDNA_cutsite_q20_1kb.mcool
 # hic_input: "/path/to/data/yeast_g2_hic.mcool"
 
 # Resolution to extract from .mcool. Ignored for single-resolution .cool files.
