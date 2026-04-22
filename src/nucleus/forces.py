@@ -38,7 +38,7 @@ def setup_forces(
     groups: dict,
 ) -> list:
     """
-    Configure and return all HOOMD force objects.
+    Configure and return all HOOMD force objects for the production run.
 
     Parameters
     ----------
@@ -61,6 +61,67 @@ def setup_forces(
     forces.append(_cen_spb_bond(ptc))
 
     return forces
+
+
+def setup_forces_soft(
+    sim: hoomd.Simulation,
+    ptc: Protocol,
+    groups: dict,
+) -> list:
+    """
+    Soft-force variant for FIRE pre-relaxation.
+
+    Replaces the divergent WCA pair potential with a smooth Gaussian
+    repulsion that is bounded at r=0. This lets FIRE remove steric
+    overlaps from a randomly-placed initial configuration without the
+    huge force spikes (and resulting bond stretching) that WCA produces
+    when beads start within ~σ of each other.
+
+    All other forces (FENE bonds, harmonic bonds/angles, sphere wall)
+    are kept identical to the production setup.
+    """
+    forces = []
+
+    forces.append(_fene_bonds(ptc))
+    forces.append(_pairwise_gauss(ptc))   # ← soft replacement for WCA
+    forces.append(_harmonic_angles(ptc))
+    forces.append(_sphere_wall(ptc))
+    forces.append(_cen_spb_bond(ptc))
+
+    return forces
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Soft Gaussian pair (FIRE pre-relaxation only)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _pairwise_gauss(ptc: Protocol) -> hoomd.md.pair.DPDConservative:
+    """
+    Soft linear repulsive pair potential for FIRE only (DPDConservative form).
+
+    U(r) = 0.5 A r_c (1 − r/r_c)²,   F(r) = A (1 − r/r_c),   for r < r_c.
+
+    Crucially, F(r=0) = A is *finite and maximal* at the origin — unlike a
+    Gaussian, which has zero force at r=0 and so cannot push apart pairs that
+    are essentially on top of each other (bridge-walk construction can produce
+    these). With A ~ 100 kT/σ and r_c = 2^(1/6) σ, even maximally-overlapped
+    pairs are pushed past σ within a handful of FIRE blocks.
+    """
+    r_cut = ptc.lj_sigma * 2 ** (1 / 6)
+
+    nlist = hoomd.md.nlist.Cell(buffer=0.4)
+    dpd   = hoomd.md.pair.DPDConservative(nlist=nlist, default_r_cut=r_cut)
+
+    type_pairs = [
+        (BEAD_TYPES[i], BEAD_TYPES[j])
+        for i in range(len(BEAD_TYPES))
+        for j in range(i, len(BEAD_TYPES))
+    ]
+    for t1, t2 in type_pairs:
+        dpd.params[(t1, t2)] = dict(A=100.0)
+        dpd.r_cut[(t1, t2)]  = r_cut
+
+    return dpd
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -87,6 +148,16 @@ def _fene_bonds(ptc: Protocol) -> hoomd.md.bond.FENEWCA:
         k       = ptc.k_fene,   # kT/σ² — stiffness (30 is standard Kremer-Grest)
         r0      = ptc.r0_fene,  # σ     — max extension (1.5 σ = 50% beyond equilibrium)
         epsilon = 0.0,           # WCA off: pair potential handles excluded volume
+        sigma   = ptc.lj_sigma,
+        delta   = 0.0,
+    )
+    # cen_spb bonds are handled by the Harmonic bond potential; set k=0 here to disable FENE on them.
+    # r0 must be larger than any possible cen-SPB distance (HOOMD enforces r < r0 even when k=0).
+    # Use 10 × nucleus_radius as a safe upper bound.
+    fene.params["cen_spb"] = dict(
+        k       = 0.0,
+        r0      = 10.0 * ptc.nucleus_radius,
+        epsilon = 0.0,
         sigma   = ptc.lj_sigma,
         delta   = 0.0,
     )
@@ -191,11 +262,16 @@ def _sphere_wall(ptc: Protocol) -> hoomd.md.external.wall.LJ:
     wall   = hoomd.md.external.wall.LJ(walls=[sphere])
 
     # Parameters for chromatin–wall interaction
+    # r_extrap > 0 linearises the potential below this distance, capping the
+    # force at its value at r=r_extrap. This is essential because telomeres
+    # are placed at R-0.5σ (0.5σ from the wall surface), where a bare LJ
+    # potential gives ~10⁵ kT/σ forces and shreds the FENE backbone bonds.
+    # With r_extrap=1σ, the maximum wall force is bounded at ~24 kT/σ.
     wall_params = dict(
         epsilon = ptc.lj_epsilon,
         sigma   = ptc.lj_sigma,
         r_cut   = ptc.lj_sigma * 2 ** (1 / 6),
-        r_extrap= 0.0,
+        r_extrap= ptc.lj_sigma,
     )
 
     for btype in BEAD_TYPES:
