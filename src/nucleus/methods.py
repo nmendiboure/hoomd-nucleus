@@ -139,25 +139,44 @@ def random_telomere_position(
         max_trials: int = 500,
 ) -> np.ndarray:
     """
-    Sample a position near the nuclear envelope (radius R-0.5 sigma) that is
-    within `max_chord` of `near_cen` and not too close to the SPB direction.
+    Sample a telomere position.
+
+    Preferred: on the nuclear envelope (r = radius) within `max_chord` of
+    `near_cen` and not too close to the `avoid` direction (SPB).
+    Fallback (short arms): random point within `max_chord` of `near_cen`,
+    clamped inside the envelope. This guarantees the bridge walk can reach.
     """
     avoid_unit = None
     if avoid is not None and np.linalg.norm(avoid) > 1e-9:
         avoid_unit = avoid / np.linalg.norm(avoid)
 
+    cen_r = np.linalg.norm(near_cen)
+
+    # Fast check: if the closest envelope point is already further than max_chord,
+    # don't even try the envelope — it is unreachable.
+    if abs(cen_r - radius) <= max_chord:
+        for _ in range(max_trials):
+            d = np.random.normal(size=3)
+            d /= np.linalg.norm(d)
+            if avoid_unit is not None and np.dot(d, avoid_unit) > avoid_cos:
+                continue
+            candidate = d * radius
+            if np.linalg.norm(candidate - near_cen) <= max_chord:
+                return candidate
+
+    # Fallback: sample within the ball of radius `max_chord` around the cen,
+    # clamped inside the envelope.
     for _ in range(max_trials):
-        d = np.random.normal(size=3)
-        d /= np.linalg.norm(d)
-        if avoid_unit is not None and np.dot(d, avoid_unit) > avoid_cos:
-            continue
-        candidate = d * radius
-        if np.linalg.norm(candidate - near_cen) <= max_chord:
+        offset = np.random.normal(size=3)
+        offset /= np.linalg.norm(offset)
+        r = max_chord * (0.5 + 0.5 * np.random.uniform())    # biased to the shell
+        candidate = near_cen + r * offset
+        if np.linalg.norm(candidate) < radius:
             return candidate
 
-    # Fallback: project `near_cen` direction on the sphere
-    v = near_cen / (np.linalg.norm(near_cen) + 1e-9)
-    return v * radius
+    # Last-resort deterministic fallback
+    v = near_cen / max(np.linalg.norm(near_cen), 1e-9)
+    return near_cen - 0.9 * max_chord * v
 
 
 def bridge_random_walk(
