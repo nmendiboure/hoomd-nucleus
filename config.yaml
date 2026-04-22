@@ -1,59 +1,48 @@
-# hoomd-nucleus config
-
-# Reproducibility
+# overall configuration
 seed: 42
+bin_size: 10000                              # genomic resolution (bp/bead)
+nucleus_radius: 20.0                         # nucleus radius in sigma units (~1 micron with bead_length = 50 nm)
+spb_wall_fraction: 0.95                      # SPB position along -X axis as fraction of nucleus_radius
+rabl_cen_shell: 3.0                          # centromeres placed within this radius of SPB at init
+blender: True                                # generate nucleus OBJ mesh for OVITO
+notice_level: 2
 
-# Genomic resolution
-bin_size: 5000  # bp/bead
+# fene backbone bonds
+k_fene: 30.0                                 # FENE spring constant
+r0_fene: 1.5                                 # FENE max extension
 
-# Nuclear geometry
-nucleus_radius: 16.6
-spb_wall_fraction: 0.95
+# centromere - SPB tether (harmonic)
+k_cen_spb: 40.0                              # centromere/SPB tether spring constant
+r0_cen_spb: 1.0                              # centromere/SPB tether equilibrium
 
-# Physical units
-bead_length: 30.0e-9
-bead_mass: 5.0e-9
-temperature: 300.0
+# angles harmonic (degrees)
+k_angle_harmonic: 2.0                        # bending rigidity
+r0_angle_harmonic: 180                       # equilibrium angle
 
-# Backbone
-k_fene: 30.0
-r0_fene: 1.5
-
-# Bending rigidity
-k_angle: 2.0
-theta0_angle: 180.0
-
-# Excluded volume
+# lennard-jones reduced units
 lj_epsilon: 1.0
 lj_sigma: 1.0
+lj_mass: 1.0
+lj_r_cut: 1.12246
+lj_kt: 1.0
 
-# Centromere tether
-k_centromere: 20.0
+# nucleolus (rDNA self-attraction, optional)
+epsilon_rdna: 1.0                            # set > lj_epsilon to compact the nucleolus
+r_cut_rdna: 1.12246                          # set > 2^(1/6) * sigma to include the LJ well
 
-# Telomere confinement
-k_telomere: 10.0
+# physical parameters
+temp: 300
+bead_length: 5.0e-8
+bead_mass: 5.0e-9
 
-# Nucleolus
-epsilon_nucleolus: 3.0
-r_cut_nucleolus: 2.5
-
-# Hi-C
-hic_input: ./data/AD265_AD266_merged_S288c_DSB_chr3_rDNA_cutsite_q20_1kb.mcool
-hic_resolution: 5000
-hic_cutoff: 2.0
-
-# FIRE
+# fire calibration
 dt_fire: 0.0005
-n_fire_blocks: 200
+force_fire: True
+n_fire_blocks: 100
 n_fire_steps: 1000
-fire_dump_period: 500
+fire_dump_period: 200
 
-# Langevin dynamics
-dt_langevin: 0.004
-n_equil_steps: 500000
-n_sample_steps: 1000000
-sample_period: 10000
-
-# Visualization
-blender: true
-notice_level: 3
+# run
+dt_langevin: 0.005
+n_run_steps: 500000
+run_dump_period: 1000

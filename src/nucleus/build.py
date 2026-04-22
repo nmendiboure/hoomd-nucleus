@@ -1,379 +1,250 @@
-"""
-Build the initial HOOMD snapshot for the mitotic yeast nucleus.
-
-Strategy
---------
-1. Place the SPB at (-R × spb_wall_fraction, 0, 0).
-2. For each chromosome, start a random walk from a position near the SPB
-   (mimicking the Rabl configuration where centromeres are SPB-proximal).
-3. Walk the left arm (5'→CEN) and right arm (CEN→3') as constrained random walks
-   confined inside the sphere.
-4. Force the telomere beads to the sphere surface.
-5. Run FIRE energy minimization to remove all steric overlaps.
-
-The snapshot is a gsd.hoomd.Frame compatible with HOOMD-blue 3.x / 6.x.
-"""
-
-from __future__ import annotations
-
-import numpy as np
 import gsd.hoomd
+import hoomd
+import numpy as np
 
-from .genome import (
-    BEAD_TYPES, N_CHROMOSOMES,
-    build_bead_table, chrom_n_beads, get_centromere_indices, get_index_groups,
-    total_n_beads, BeadMetadata,
-)
-from .protocol import Protocol
+import nucleus.genome as gn
+import nucleus.methods as md
+import nucleus.protocol as pt
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Public API
-# ──────────────────────────────────────────────────────────────────────────────
-
-def build_snapshot(ptc: Protocol):
+def set_chromosomes(protocol: pt.Protocol, npz_path: str = None):
     """
-    Construct the initial HOOMD GSD frame + metadata for the mitotic nucleus.
+    Build the HOOMD initial frame for the yeast nucleus in Rabl conformation.
 
-    Returns
-    -------
-    frame    : gsd.hoomd.Frame   ready to pass to sim.create_state_from_snapshot()
-    table    : list[BeadMetadata]
-    groups   : dict[str, np.ndarray]  bead type → global index array
-    n_bins   : int   total number of genomic bins (= total chromatin beads)
+    Strategy
+    --------
+    - One SPB particle fixed at (-spb_wall_fraction * R, 0, 0).
+    - Each centromere is placed in a small shell of radius `rabl_cen_shell`
+      around the SPB.
+    - Each telomere is placed near the envelope (r = R-0.5) but NOT stuck to it,
+      biased away from the SPB hemisphere. For chr XII, both telomeres are biased
+      towards the nucleolus region (opposite side of the SPB) so that the rDNA
+      segment occupies ~1/3 of the nucleus on that side.
+    - Every chromosome arm (cen -> telo) is traced by a constrained bridge
+      random walk of bond length 1 sigma, confined inside the sphere of
+      radius R-0.5.
     """
-    rng = np.random.default_rng(ptc.seed)
-    table = build_bead_table(ptc.bin_size)
-    groups = get_index_groups(table)
 
-    N_chrom = total_n_beads(ptc.bin_size)
-    N_total = N_chrom + 1  # +1 for the SPB particle
+    R = protocol.nucleus_radius
+    spb = protocol.spb_position.copy()
+    bin_size = protocol.bin_size
 
-    # ── Positions ─────────────────────────────────────────────────────────────
-    positions = np.zeros((N_total, 3), dtype=np.float64)
-    _place_chromosomes(positions, table, ptc, rng)
+    # ── Genome-based arrays ──────────────────────────────────────────────────
+    typeid, chr_id, l_poly, cen_ids, telo_ids, rdna_ids = gn.build_chromatin_arrays(bin_size)
+    n_chromatin = int(np.sum(l_poly))
+    n_total = n_chromatin + 1                        # +1 for SPB
+    spb_idx = n_chromatin                            # last particle
 
-    # SPB: fixed at the -X pole, slightly inside the nuclear envelope
-    spb_idx = N_chrom
-    positions[spb_idx] = ptc.spb_position
+    # Full particle arrays (chromatin + SPB)
+    particles_typeid = np.concatenate([typeid, [gn.BEAD_TYPES.index("spb")]]).astype(np.uint32)
+    particles_mass = np.ones(n_total, dtype=np.float64) * protocol.lj_mass
+    particles_mass[spb_idx] = 1e4 * protocol.lj_mass  # effectively frozen
 
-    # ── Particle types ─────────────────────────────────────────────────────────
-    type_ids = np.array([BEAD_TYPES.index(b.bead_type) for b in table], dtype=np.int32)
-    # SPB gets its own type
-    type_ids = np.append(type_ids, BEAD_TYPES.index("spb"))
+    positions = np.zeros((n_total, 3), dtype=np.float64)
+    positions[spb_idx] = spb
 
-    # ── Masses ────────────────────────────────────────────────────────────────
-    masses = np.ones(N_total, dtype=np.float64)
-    # SPB is ~10 000× heavier → effectively immobile without an explicit freeze.
-    # In reality the SPB is embedded in the nuclear envelope (not free to diffuse).
-    masses[spb_idx] = 10_000.0
+    # ── Place each chromosome arm ────────────────────────────────────────────
+    start_indices = np.cumsum([0] + l_poly[:-1])
 
-    # ── Bonds ─────────────────────────────────────────────────────────────────
-    backbone_bonds, cen_spb_bonds = _build_bonds(table, spb_idx, ptc)
-
-    # ── Angles ────────────────────────────────────────────────────────────────
-    angles = _build_angles(table)
-
-    # ── Assemble GSD frame ────────────────────────────────────────────────────
-    frame = gsd.hoomd.Frame()
-
-    box_L = 2.5 * ptc.nucleus_radius  # cubic simulation box, much larger than nucleus
-    frame.configuration.box = [box_L, box_L, box_L, 0, 0, 0]
-
-    frame.particles.N          = N_total
-    frame.particles.types      = BEAD_TYPES
-    frame.particles.typeid     = type_ids
-    frame.particles.position   = positions
-    frame.particles.mass       = masses
-
-    # Combine bond types: "backbone" (FENE) and "cen_spb" (harmonic tether)
-    all_bonds     = np.vstack([backbone_bonds, cen_spb_bonds])
-    bond_typeids  = np.array(
-        [0] * len(backbone_bonds) + [1] * len(cen_spb_bonds),
-        dtype=np.int32,
-    )
-    frame.bonds.N      = len(all_bonds)
-    frame.bonds.types  = ["backbone", "cen_spb"]
-    frame.bonds.typeid = bond_typeids
-    frame.bonds.group  = all_bonds
-
-    frame.angles.N      = len(angles)
-    frame.angles.types  = ["backbone_angle"]
-    frame.angles.typeid = np.zeros(len(angles), dtype=np.int32)
-    frame.angles.group  = angles
-
-    return frame, table, groups, N_chrom
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Chromosome placement
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _place_chromosomes(
-    positions: np.ndarray,
-    table: list[BeadMetadata],
-    ptc: Protocol,
-    rng: np.random.Generator,
-):
-    """
-    Place all chromosomes using a constrained "bridge" random walk.
-
-    Anchor points are fixed first to avoid bond-length violations:
-      - Centromere : near the SPB (Rabl configuration, within ~3σ)
-      - Telomere 5': random point on the nuclear envelope (R-0.5)
-      - Telomere 3': random point on the nuclear envelope (R-0.5)
-
-    Each arm is then filled with a constrained random walk from centromere to
-    telomere, with bond length exactly equal to `step` (=1σ). The walk is
-    biased toward the telomere just enough to guarantee arrival, while staying
-    inside the sphere.
-
-    This guarantees that ALL backbone bonds satisfy r < r0_fene at t=0,
-    so FIRE can run without "bond out of bounds" errors.
-    """
-    R = ptc.nucleus_radius
-    spb = ptc.spb_position  # (-R×frac, 0, 0)
-
-    # Group table by chromosome
-    chrom_beads: list[list[BeadMetadata]] = [[] for _ in range(N_CHROMOSOMES)]
-    for b in table:
-        chrom_beads[b.chrom_idx].append(b)
-
-    for chrom_idx, beads in enumerate(chrom_beads):
-        n = len(beads)
-        # Find centromere index within this chromosome's bead list
-        cen_local = next(
-            (i for i, b in enumerate(beads) if b.bead_type == "centromere"),
-            n // 2,  # fallback: middle bead
-        )
-
+    for c in range(gn.N_CHR):
+        n = l_poly[c]
+        start = start_indices[c]
         chr_positions = np.zeros((n, 3))
 
-        # Anchor points
-        cen_pos = _random_point_near(spb, radius=3.0, R_sphere=R, rng=rng)
+        # Centromere placement near the SPB
+        cen_pos = md.random_point_in_ball(spb, protocol.rabl_cen_shell)
+        cen_pos *= min(1.0, (R - 1.0) / max(np.linalg.norm(cen_pos), 1e-9))
+
+        # Find centromere local index
+        cen_local = int(cen_ids[c] - start)
         chr_positions[cen_local] = cen_pos
 
-        # Each telomere must be placeable within the arm's reach.
-        # Max chord = 0.9 × n_arm × step (10% slack so the walk has freedom).
-        n_left  = cen_local              # bonds in left arm  (cen → telo 5')
-        n_right = (n - 1) - cen_local    # bonds in right arm (cen → telo 3')
+        n_left = cen_local                 # bonds in left arm (cen -> tel 5')
+        n_right = (n - 1) - cen_local      # bonds in right arm (cen -> tel 3')
 
-        chr_positions[0]     = _random_point_on_sphere_near(
-            R - 0.5, rng=rng, near=cen_pos, max_chord=0.9 * n_left,  avoid=spb,
+        # Telomere placement
+        # Chr XII right arm holds the rDNA -> nucleolus: bias to +X (opposite SPB).
+        avoid = spb
+        avoid_cos_left = 0.3
+        avoid_cos_right = 0.3
+        if c == gn.RDNA_CHR_IDX:
+            avoid_cos_right = -0.3   # strongly biased to +X (opposite SPB)
+
+        tel5_pos = md.random_telomere_position(
+            radius=R - 0.5, near_cen=cen_pos,
+            max_chord=0.95 * n_left if n_left > 0 else R,
+            avoid=avoid, avoid_cos=avoid_cos_left,
         )
-        chr_positions[n - 1] = _random_point_on_sphere_near(
-            R - 0.5, rng=rng, near=cen_pos, max_chord=0.9 * n_right, avoid=spb,
+        tel3_pos = md.random_telomere_position(
+            radius=R - 0.5, near_cen=cen_pos,
+            max_chord=0.95 * n_right if n_right > 0 else R,
+            avoid=avoid, avoid_cos=avoid_cos_right,
         )
 
-        # Left arm: centromere → telomere 5' (indices cen_local-1 down to 1)
-        if cen_local >= 2:
-            _bridge_walk(chr_positions, from_idx=cen_local, to_idx=0, R=R, rng=rng)
+        if n_left > 0:
+            chr_positions[0] = tel5_pos
+            arm = md.bridge_random_walk(
+                start=cen_pos, end=tel5_pos, n_bonds=n_left, step=1.0, R_sphere=R,
+            )
+            # arm ordered cen -> tel5'; write back reversed on the left of cen
+            for k in range(n_left + 1):
+                chr_positions[cen_local - k] = arm[k]
 
-        # Right arm: centromere → telomere 3' (indices cen_local+1 up to n-2)
-        if cen_local <= n - 3:
-            _bridge_walk(chr_positions, from_idx=cen_local, to_idx=n - 1, R=R, rng=rng)
+        if n_right > 0:
+            chr_positions[n - 1] = tel3_pos
+            arm = md.bridge_random_walk(
+                start=cen_pos, end=tel3_pos, n_bonds=n_right, step=1.0, R_sphere=R,
+            )
+            for k in range(n_right + 1):
+                chr_positions[cen_local + k] = arm[k]
 
-        # Write into the global positions array
-        for local_i, b in enumerate(beads):
-            positions[b.global_idx] = chr_positions[local_i]
+        positions[start:start + n] = chr_positions
+
+    # ── Bonds ────────────────────────────────────────────────────────────────
+    bonds_types = ["backbone", "cen_spb"]
+    backbone_bonds = []
+    for c in range(gn.N_CHR):
+        start = start_indices[c]
+        n = l_poly[c]
+        for i in range(n - 1):
+            backbone_bonds.append([start + i, start + i + 1])
+    backbone_bonds = np.array(backbone_bonds, dtype=np.int32)
+
+    cen_spb_bonds = np.array([[int(cen), spb_idx] for cen in cen_ids], dtype=np.int32)
+
+    bonds_group = np.vstack([backbone_bonds, cen_spb_bonds])
+    bonds_typeid = np.concatenate([
+        np.zeros(len(backbone_bonds), dtype=np.uint32),
+        np.ones(len(cen_spb_bonds), dtype=np.uint32),
+    ])
+
+    # ── Angles ───────────────────────────────────────────────────────────────
+    angles_types = ["backbone"]
+    angles_group = []
+    for c in range(gn.N_CHR):
+        start = start_indices[c]
+        n = l_poly[c]
+        for i in range(n - 2):
+            angles_group.append([start + i, start + i + 1, start + i + 2])
+    angles_group = np.array(angles_group, dtype=np.int32)
+    angles_typeid = np.zeros(len(angles_group), dtype=np.uint32)
+
+    # ── GSD frame ────────────────────────────────────────────────────────────
+    box_size = 4 * R
+
+    frame = gsd.hoomd.Frame()
+    frame.configuration.box = [box_size] * 3 + [0] * 3
+    frame.configuration.dimensions = 3
+
+    frame.particles.N = n_total
+    frame.particles.types = gn.BEAD_TYPES
+    frame.particles.typeid = particles_typeid
+    frame.particles.position = positions
+    frame.particles.mass = particles_mass
+
+    frame.bonds.N = len(bonds_group)
+    frame.bonds.types = bonds_types
+    frame.bonds.typeid = bonds_typeid
+    frame.bonds.group = bonds_group
+
+    frame.angles.N = len(angles_group)
+    frame.angles.types = angles_types
+    frame.angles.typeid = angles_typeid
+    frame.angles.group = angles_group
+
+    frame.pairs.N = 0
+    frame.pairs.group = []
+    frame.pairs.typeid = []
+    frame.pairs.types = []
+
+    print("\n")
+    print(f"{gn.N_CHR} chromosomes, bin_size = {bin_size} bp/bead")
+    print(f"{n_chromatin} chromatin beads (+ 1 SPB)")
+    print(f"{len(bonds_group)} bonds, {len(angles_group)} angles")
+    print(f"box_size = {box_size} sigma, R = {R} sigma")
+    print(f"telomeres: {len(telo_ids)}, rDNA beads: {len(rdna_ids)}")
+    print("\n")
+
+    if npz_path:
+        np.savez(
+            npz_path,
+            typeid=particles_typeid,
+            chr_id=chr_id,
+            l_poly=np.array(l_poly, dtype=np.int32),
+            cen_ids=cen_ids,
+            telo_ids=telo_ids,
+            rdna_ids=rdna_ids,
+            spb_idx=np.int32(spb_idx),
+            bonds_group=bonds_group,
+            bonds_typeid=bonds_typeid,
+            bonds_types=np.array(bonds_types),
+            angles_group=angles_group,
+            angles_typeid=angles_typeid,
+            angles_types=np.array(angles_types),
+        )
+        print(f"Configuration saved to {npz_path}")
+
+    return frame, cen_ids, telo_ids, rdna_ids, spb_idx, l_poly
 
 
-def _bridge_walk(
-    positions: np.ndarray,
-    from_idx: int,
-    to_idx: int,
-    R: float,
-    rng: np.random.Generator,
-    step: float = 1.0,
+def fire_calibration(
+        simulation,
+        ptc,
+        gsd_optimized_writer,
+        n_particles,
+        thermodynamic_properties,
+        forces,
+        tol,
+        spb_idx,
 ):
     """
-    Constrained random walk that bridges positions[from_idx] → positions[to_idx]
-    with each bond of length `step`. The walk:
+    Two-pass FIRE minimization:
+      - Pass 1: soft DPD-conservative pair force to resolve initial overlaps
+                without blowing up FENE bonds.
+      - Pass 2: full LJ + FENE forces to reach the actual energy minimum.
 
-      • biases toward the target with strength proportional to (d/d_max)²,
-        where d is current distance to target and d_max is the max distance
-        still reachable in the remaining steps;
-      • stays inside the sphere of radius R-0.5 (soft reflection toward center);
-      • degenerates to a straight line if there are not enough beads to bridge.
-
-    Both endpoints are assumed to be already set in the `positions` array.
+    The SPB is excluded from the integration (filtered out) so it stays at
+    its initial position at the nuclear envelope.
     """
-    n_steps = abs(to_idx - from_idx)        # number of bonds to traverse
-    direction_sign = 1 if to_idx > from_idx else -1
-    start  = positions[from_idx].copy()
-    target = positions[to_idx].copy()
+    group_all = hoomd.filter.All()
+    group_spb = hoomd.filter.Tags([int(spb_idx)])
+    group_integ = hoomd.filter.SetDifference(f=group_all, g=group_spb)
 
-    direct_dist = np.linalg.norm(target - start)
+    fire_integrator = hoomd.md.minimize.FIRE(
+        dt=ptc.dt_fire,
+        force_tol=tol,
+        angmom_tol=tol,
+        energy_tol=tol,
+        forces=forces,
+        methods=[hoomd.md.methods.DisplacementCapped(
+            filter=group_integ, maximum_displacement=0.05
+        )],
+    )
 
-    # If the chord is longer than the chain can span, fall back to a straight line.
-    # (Bonds will be shorter than `step`; FENE only complains when r > r0.)
-    if direct_dist >= n_steps * step:
-        for i in range(1, n_steps):
-            t = i / n_steps
-            positions[from_idx + direction_sign * i] = start + t * (target - start)
-        return
+    simulation.operations.integrator = fire_integrator
+    simulation.operations.writers.append(gsd_optimized_writer)
 
-    current = start.copy()
-    for i in range(1, n_steps):
-        idx       = from_idx + direction_sign * i
-        remaining = n_steps - i               # bonds left AFTER placing this bead
+    print("Calibrating the system (FIRE)...")
+    simulation.run(0)
+    print(
+        f'kin temp = {thermodynamic_properties.kinetic_temperature:.3g}, '
+        f'E_P/N = {thermodynamic_properties.potential_energy / n_particles:.3g}'
+    )
 
-        to_target   = target - current
-        d_to_target = np.linalg.norm(to_target)
-        target_dir  = to_target / max(d_to_target, 1e-9)
+    for i in range(ptc.n_fire_blocks):
+        simulation.run(ptc.n_fire_steps)
+        print(
+            f'FIRE block #{i + 1}, '
+            f'kin temp = {thermodynamic_properties.kinetic_temperature:.3g}, '
+            f'E_P/N = {thermodynamic_properties.potential_energy / n_particles:.3g}'
+        )
+        if fire_integrator.converged:
+            print(f"FIRE converged at block {i + 1}")
+            break
 
-        # Bias factor: how strongly to pull toward target.
-        max_reach = remaining * step          # max distance still reachable after this step
-        if max_reach <= 0:
-            bias = 1.0
-        else:
-            bias = (d_to_target / max_reach) ** 2
-        bias = min(bias, 0.95)
-
-        random_dir = rng.standard_normal(3)
-        random_dir /= np.linalg.norm(random_dir)
-        step_dir = bias * target_dir + (1.0 - bias) * random_dir
-        norm = np.linalg.norm(step_dir)
-        step_dir = step_dir / norm if norm > 1e-9 else target_dir
-
-        candidate = current + step * step_dir
-
-        # Hard reachability check: after this step we must remain within
-        # `remaining * step` of the target so the rest of the chain can bridge.
-        # This guarantees the final bond (last placed bead → target) is ≤ step.
-        if np.linalg.norm(target - candidate) > max_reach:
-            step_dir  = target_dir
-            candidate = current + step * step_dir
-
-        # Sphere constraint: stay inside R-0.5
-        if np.linalg.norm(candidate) > R - 0.5:
-            inward_dir = -current / max(np.linalg.norm(current), 1e-9)
-            step_dir   = 0.5 * target_dir + 0.5 * inward_dir
-            norm       = np.linalg.norm(step_dir)
-            step_dir   = step_dir / norm if norm > 1e-9 else inward_dir
-            candidate  = current + step * step_dir
-            # Re-check reachability after the inward push
-            if np.linalg.norm(target - candidate) > max_reach:
-                step_dir  = target_dir
-                candidate = current + step * step_dir
-
-        positions[idx] = candidate
-        current = candidate
-
-
-def _random_point_on_sphere_near(
-    radius: float,
-    rng: np.random.Generator,
-    near: np.ndarray,
-    max_chord: float,
-    avoid: np.ndarray | None = None,
-    avoid_cos: float = 0.5,
-) -> np.ndarray:
-    """
-    Sample a random point on the sphere of given radius, within `max_chord`
-    of the reference point `near`. Optional `avoid` rejects points too close
-    to a given direction (e.g. the SPB pole).
-
-    If no acceptable point is found, falls back to the closest valid point
-    along the line from origin through `near` (clamped to the surface).
-    """
-    avoid_unit = None
-    if avoid is not None and np.linalg.norm(avoid) > 1e-9:
-        avoid_unit = avoid / np.linalg.norm(avoid)
-
-    for _ in range(500):
-        d = rng.standard_normal(3)
-        d /= np.linalg.norm(d)
-        if avoid_unit is not None and np.dot(d, avoid_unit) > avoid_cos:
-            continue
-        candidate = d * radius
-        if np.linalg.norm(candidate - near) <= max_chord:
-            return candidate
-
-    # Fallback: project `near` onto the sphere (closest possible point)
-    norm = np.linalg.norm(near)
-    if norm > 1e-9:
-        return near / norm * radius
-    d = rng.standard_normal(3)
-    d /= np.linalg.norm(d)
-    return d * radius
-
-
-def _random_point_near(
-    center: np.ndarray,
-    radius: float,
-    R_sphere: float,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """
-    Sample a random point within `radius` of `center`, clipped inside the sphere.
-    """
-    for _ in range(100):
-        offset = rng.standard_normal(3)
-        offset /= np.linalg.norm(offset)
-        offset *= rng.uniform(0, radius)
-        point = center + offset
-        if np.linalg.norm(point) < R_sphere - 1.0:
-            return point
-    # Fallback: return a point slightly inside the sphere surface near center
-    v = center / (np.linalg.norm(center) + 1e-9)
-    return v * (R_sphere * 0.8)
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Bond and angle construction
-# ──────────────────────────────────────────────────────────────────────────────
-
-def _build_bonds(
-    table: list[BeadMetadata],
-    spb_idx: int,
-    ptc: Protocol,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Build two sets of bonds:
-    1. backbone bonds  : sequential pairs along each chromosome (FENE)
-    2. cen_spb bonds   : one harmonic bond per centromere → SPB
-
-    Returns arrays of shape (N_bonds, 2) for each type.
-    """
-    # Group by chromosome (table is already ordered chrom 0→15, bead 0→n-1)
-    backbone: list[tuple[int, int]] = []
-    chrom_beads: list[list[BeadMetadata]] = [[] for _ in range(N_CHROMOSOMES)]
-    for b in table:
-        chrom_beads[b.chrom_idx].append(b)
-
-    for beads in chrom_beads:
-        for i in range(len(beads) - 1):
-            backbone.append((beads[i].global_idx, beads[i + 1].global_idx))
-
-    # Centromere → SPB bonds (16 bonds, one per chromosome)
-    cen_spb: list[tuple[int, int]] = [
-        (b.global_idx, spb_idx)
-        for b in table
-        if b.bead_type == "centromere"
-    ]
-
-    return np.array(backbone, dtype=np.int32), np.array(cen_spb, dtype=np.int32)
-
-
-def _build_angles(table: list[BeadMetadata]) -> np.ndarray:
-    """
-    Build backbone angle triplets (i-1, i, i+1) for every internal bead
-    within each chromosome. Angles span chromosome boundaries are excluded.
-
-    Returns array of shape (N_angles, 3).
-    """
-    angles: list[tuple[int, int, int]] = []
-    chrom_beads: list[list[BeadMetadata]] = [[] for _ in range(N_CHROMOSOMES)]
-    for b in table:
-        chrom_beads[b.chrom_idx].append(b)
-
-    for beads in chrom_beads:
-        for i in range(1, len(beads) - 1):
-            angles.append((
-                beads[i - 1].global_idx,
-                beads[i].global_idx,
-                beads[i + 1].global_idx,
-            ))
-
-    return np.array(angles, dtype=np.int32)
+    for _ in range(len(fire_integrator.forces)):
+        fire_integrator.forces.pop()
+    for _ in range(len(fire_integrator.methods)):
+        fire_integrator.methods.pop()
+    simulation.operations.writers.pop(0)
+    print("Calibration completed")

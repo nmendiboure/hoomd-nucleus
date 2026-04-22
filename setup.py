@@ -10,7 +10,7 @@ setup(
     packages         = find_packages(where="src"),
     entry_points     = {
         "console_scripts": [
-            "nucleus=nucleus.commands:main",
+            "nucleus=nucleus.main:main",
         ],
     },
 )
