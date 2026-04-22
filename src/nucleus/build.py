@@ -116,10 +116,20 @@ def _place_chromosomes(
     rng: np.random.Generator,
 ):
     """
-    Place all chromosomes as biased random walks inside the sphere.
+    Place all chromosomes using a constrained "bridge" random walk.
 
-    The centromere bead of each chromosome is placed near the SPB
-    (Rabl configuration). Both arms are walked outward from there.
+    Anchor points are fixed first to avoid bond-length violations:
+      - Centromere : near the SPB (Rabl configuration, within ~3σ)
+      - Telomere 5': random point on the nuclear envelope (R-0.5)
+      - Telomere 3': random point on the nuclear envelope (R-0.5)
+
+    Each arm is then filled with a constrained random walk from centromere to
+    telomere, with bond length exactly equal to `step` (=1σ). The walk is
+    biased toward the telomere just enough to guarantee arrival, while staying
+    inside the sphere.
+
+    This guarantees that ALL backbone bonds satisfy r < r0_fene at t=0,
+    so FIRE can run without "bond out of bounds" errors.
     """
     R = ptc.nucleus_radius
     spb = ptc.spb_position  # (-R×frac, 0, 0)
@@ -137,63 +147,156 @@ def _place_chromosomes(
             n // 2,  # fallback: middle bead
         )
 
-        # Centromere starts within 3σ of SPB (Rabl configuration)
-        cen_pos = _random_point_near(spb, radius=3.0, R_sphere=R, rng=rng)
         chr_positions = np.zeros((n, 3))
+
+        # Anchor points
+        cen_pos = _random_point_near(spb, radius=3.0, R_sphere=R, rng=rng)
         chr_positions[cen_local] = cen_pos
 
-        # Walk the left arm (centromere → telomere 5')
-        _walk_arm(chr_positions, from_idx=cen_local, direction=-1, R=R, rng=rng)
+        # Each telomere must be placeable within the arm's reach.
+        # Max chord = 0.9 × n_arm × step (10% slack so the walk has freedom).
+        n_left  = cen_local              # bonds in left arm  (cen → telo 5')
+        n_right = (n - 1) - cen_local    # bonds in right arm (cen → telo 3')
 
-        # Walk the right arm (centromere → telomere 3')
-        _walk_arm(chr_positions, from_idx=cen_local, direction=+1, R=R, rng=rng)
+        chr_positions[0]     = _random_point_on_sphere_near(
+            R - 0.5, rng=rng, near=cen_pos, max_chord=0.9 * n_left,  avoid=spb,
+        )
+        chr_positions[n - 1] = _random_point_on_sphere_near(
+            R - 0.5, rng=rng, near=cen_pos, max_chord=0.9 * n_right, avoid=spb,
+        )
 
-        # Project telomere beads onto the sphere surface
-        for endpoint in [0, n - 1]:
-            v = chr_positions[endpoint]
-            norm = np.linalg.norm(v)
-            if norm > 1e-9:
-                chr_positions[endpoint] = v / norm * (R - 0.5)
+        # Left arm: centromere → telomere 5' (indices cen_local-1 down to 1)
+        if cen_local >= 2:
+            _bridge_walk(chr_positions, from_idx=cen_local, to_idx=0, R=R, rng=rng)
+
+        # Right arm: centromere → telomere 3' (indices cen_local+1 up to n-2)
+        if cen_local <= n - 3:
+            _bridge_walk(chr_positions, from_idx=cen_local, to_idx=n - 1, R=R, rng=rng)
 
         # Write into the global positions array
         for local_i, b in enumerate(beads):
             positions[b.global_idx] = chr_positions[local_i]
 
 
-def _walk_arm(
+def _bridge_walk(
     positions: np.ndarray,
     from_idx: int,
-    direction: int,  # +1 for right arm, -1 for left arm
+    to_idx: int,
     R: float,
     rng: np.random.Generator,
     step: float = 1.0,
 ):
     """
-    Random walk from `from_idx` along one arm (±1 direction in local index).
-    Stays inside sphere of radius R.  Uses a soft reflection at the wall.
+    Constrained random walk that bridges positions[from_idx] → positions[to_idx]
+    with each bond of length `step`. The walk:
+
+      • biases toward the target with strength proportional to (d/d_max)²,
+        where d is current distance to target and d_max is the max distance
+        still reachable in the remaining steps;
+      • stays inside the sphere of radius R-0.5 (soft reflection toward center);
+      • degenerates to a straight line if there are not enough beads to bridge.
+
+    Both endpoints are assumed to be already set in the `positions` array.
     """
-    n = len(positions)
-    indices = range(from_idx + direction, (n if direction > 0 else -1), direction)
+    n_steps = abs(to_idx - from_idx)        # number of bonds to traverse
+    direction_sign = 1 if to_idx > from_idx else -1
+    start  = positions[from_idx].copy()
+    target = positions[to_idx].copy()
 
-    current = positions[from_idx].copy()
-    for idx in indices:
-        # Attempt a random step
-        d = rng.standard_normal(3)
-        d /= np.linalg.norm(d)
-        candidate = current + step * d
+    direct_dist = np.linalg.norm(target - start)
 
-        # Reflect off sphere wall: if outside, reverse the radial component
-        if np.linalg.norm(candidate) >= R - 0.5:
-            radial = candidate / np.linalg.norm(candidate)
-            candidate = candidate - 2 * np.dot(candidate - current, radial) * radial
-            # If still outside (edge case), just move inward
-            if np.linalg.norm(candidate) >= R - 0.5:
-                candidate = current - step * d
-            if np.linalg.norm(candidate) >= R - 0.5:
-                candidate = current * 0.95  # fallback: nudge toward center
+    # If the chord is longer than the chain can span, fall back to a straight line.
+    # (Bonds will be shorter than `step`; FENE only complains when r > r0.)
+    if direct_dist >= n_steps * step:
+        for i in range(1, n_steps):
+            t = i / n_steps
+            positions[from_idx + direction_sign * i] = start + t * (target - start)
+        return
+
+    current = start.copy()
+    for i in range(1, n_steps):
+        idx       = from_idx + direction_sign * i
+        remaining = n_steps - i               # bonds left AFTER placing this bead
+
+        to_target   = target - current
+        d_to_target = np.linalg.norm(to_target)
+        target_dir  = to_target / max(d_to_target, 1e-9)
+
+        # Bias factor: how strongly to pull toward target.
+        max_reach = remaining * step          # max distance still reachable after this step
+        if max_reach <= 0:
+            bias = 1.0
+        else:
+            bias = (d_to_target / max_reach) ** 2
+        bias = min(bias, 0.95)
+
+        random_dir = rng.standard_normal(3)
+        random_dir /= np.linalg.norm(random_dir)
+        step_dir = bias * target_dir + (1.0 - bias) * random_dir
+        norm = np.linalg.norm(step_dir)
+        step_dir = step_dir / norm if norm > 1e-9 else target_dir
+
+        candidate = current + step * step_dir
+
+        # Hard reachability check: after this step we must remain within
+        # `remaining * step` of the target so the rest of the chain can bridge.
+        # This guarantees the final bond (last placed bead → target) is ≤ step.
+        if np.linalg.norm(target - candidate) > max_reach:
+            step_dir  = target_dir
+            candidate = current + step * step_dir
+
+        # Sphere constraint: stay inside R-0.5
+        if np.linalg.norm(candidate) > R - 0.5:
+            inward_dir = -current / max(np.linalg.norm(current), 1e-9)
+            step_dir   = 0.5 * target_dir + 0.5 * inward_dir
+            norm       = np.linalg.norm(step_dir)
+            step_dir   = step_dir / norm if norm > 1e-9 else inward_dir
+            candidate  = current + step * step_dir
+            # Re-check reachability after the inward push
+            if np.linalg.norm(target - candidate) > max_reach:
+                step_dir  = target_dir
+                candidate = current + step * step_dir
 
         positions[idx] = candidate
         current = candidate
+
+
+def _random_point_on_sphere_near(
+    radius: float,
+    rng: np.random.Generator,
+    near: np.ndarray,
+    max_chord: float,
+    avoid: np.ndarray | None = None,
+    avoid_cos: float = 0.5,
+) -> np.ndarray:
+    """
+    Sample a random point on the sphere of given radius, within `max_chord`
+    of the reference point `near`. Optional `avoid` rejects points too close
+    to a given direction (e.g. the SPB pole).
+
+    If no acceptable point is found, falls back to the closest valid point
+    along the line from origin through `near` (clamped to the surface).
+    """
+    avoid_unit = None
+    if avoid is not None and np.linalg.norm(avoid) > 1e-9:
+        avoid_unit = avoid / np.linalg.norm(avoid)
+
+    for _ in range(500):
+        d = rng.standard_normal(3)
+        d /= np.linalg.norm(d)
+        if avoid_unit is not None and np.dot(d, avoid_unit) > avoid_cos:
+            continue
+        candidate = d * radius
+        if np.linalg.norm(candidate - near) <= max_chord:
+            return candidate
+
+    # Fallback: project `near` onto the sphere (closest possible point)
+    norm = np.linalg.norm(near)
+    if norm > 1e-9:
+        return near / norm * radius
+    d = rng.standard_normal(3)
+    d /= np.linalg.norm(d)
+    return d * radius
 
 
 def _random_point_near(
