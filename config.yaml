@@ -1,48 +1,55 @@
-# overall configuration
 seed: 42
-bin_size: 10000                              # genomic resolution (bp/bead)
-nucleus_radius: 20.0                         # nucleus radius in sigma units (~1 micron with bead_length = 50 nm)
-spb_wall_fraction: 0.95                      # SPB position along -X axis as fraction of nucleus_radius
-rabl_cen_shell: 3.0                          # centromeres placed within this radius of SPB at init
-blender: True                                # generate nucleus OBJ mesh for OVITO
+bin_size: 10000
+nucleus_radius: 20.0
+spb_wall_fraction: 0.9
+rabl_cen_shell: 2
+blender: false
 notice_level: 2
 
-# fene backbone bonds
-k_fene: 30.0                                 # FENE spring constant
-r0_fene: 1.5                                 # FENE max extension
+k_fene: 30.0
+r0_fene: 1.5
 
-# centromere - SPB tether (harmonic)
-k_cen_spb: 40.0                              # centromere/SPB tether spring constant
-r0_cen_spb: 1.0                              # centromere/SPB tether equilibrium
+k_cen_spb: 6.0
+r0_cen_spb: 1.6
 
-# angles harmonic (degrees)
-k_angle_harmonic: 2.0                        # bending rigidity
-r0_angle_harmonic: 180                       # equilibrium angle
+k_angle_harmonic: 2.0
+r0_angle_harmonic: 165.0
 
-# lennard-jones reduced units
 lj_epsilon: 1.0
 lj_sigma: 1.0
 lj_mass: 1.0
-lj_r_cut: 1.12246
+lj_r_cut: 1.122462048309373
 lj_kt: 1.0
 
-# nucleolus (rDNA self-attraction, optional)
-epsilon_rdna: 1.0                            # set > lj_epsilon to compact the nucleolus
-r_cut_rdna: 1.12246                          # set > 2^(1/6) * sigma to include the LJ well
+epsilon_rdna: 1.25
+r_cut_rdna: 1.6
+nucleolus_fraction: 0.33
+nucleolus_axis: [1.0, 0.0, 0.0]
+nucleolus_bias: 0.35
+nucleolus_soft_pull: 0.03
 
-# physical parameters
+backbone_bond_length: 0.95
+backbone_margin: 0.8
+min_initial_separation: 0.72
+init_max_tries: 500
+telomere_shell_thickness: 1.8
+telomere_bias_away_from_spb: 0.35
+bridge_noise: 0.55
+
+pre_relax_epsilon: 0.20
+pre_relax_steps: 10000
+displacement_cap: 0.02
+
 temp: 300
-bead_length: 5.0e-8
-bead_mass: 5.0e-9
+bead_length: 3e-08
+bead_mass: 1e-21
 
-# fire calibration
 dt_fire: 0.0005
-force_fire: True
+force_fire: true
 n_fire_blocks: 100
 n_fire_steps: 1000
-fire_dump_period: 200
+fire_dump_period: 100
 
-# run
-dt_langevin: 0.005
-n_run_steps: 500000
-run_dump_period: 1000
+dt_langevin: 0.002
+n_run_steps: 0
+run_dump_period: 5000

@@ -8,6 +8,10 @@ import hoomd
 import numpy as np
 
 
+# -----------------------------------------------------------------------------
+# Existing utilities preserved
+# -----------------------------------------------------------------------------
+
 def check_barcode(barcode: str, data: str, config_path: str) -> bool:
     barcode_dir = os.path.join(data, barcode)
 
@@ -19,29 +23,32 @@ def check_barcode(barcode: str, data: str, config_path: str) -> bool:
             os.makedirs(barcode_dir)
             shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
             open(os.path.join(barcode_dir, barcode), 'w').close()
-            print(f"Parameters have changed, need to re-do a FIRE calibration.")
+            print("Parameters have changed, need to re-do a FIRE calibration.")
             return True
-        else:
-            print(f"Barcodes {barcode} match.")
-            print(f"No need to clear data directory or re-do a FIRE calibration.")
-            return False
-    else:
-        print(f"Barcode dir {barcode_dir} does not exist.")
-        print("Creating new barcode dir.")
-        print(f"Need to re-do a FIRE calibration.")
-        os.makedirs(barcode_dir)
-        shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
-        open(os.path.join(barcode_dir, barcode), 'w').close()
-        return True
+        print(f"Barcodes {barcode} match.")
+        print("No need to clear data directory or re-do a FIRE calibration.")
+        return False
+
+    print(f"Barcode dir {barcode_dir} does not exist.")
+    print("Creating new barcode dir.")
+    print("Need to re-do a FIRE calibration.")
+    os.makedirs(barcode_dir)
+    shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
+    open(os.path.join(barcode_dir, barcode), 'w').close()
+    return True
 
 
 def check_blender_installation():
     try:
         subprocess.run(["blender", "--version"], capture_output=True, check=True)
-        print(f"Blender is installed and available at "
-              f"{subprocess.check_output(['which', 'blender']).decode().strip()}")
-        print(f"Blender version: "
-              f"{subprocess.check_output(['blender', '--version']).decode().strip()}")
+        print(
+            f"Blender is installed and available at "
+            f"{subprocess.check_output(['which', 'blender']).decode().strip()}"
+        )
+        print(
+            f"Blender version: "
+            f"{subprocess.check_output(['blender', '--version']).decode().strip()}"
+        )
     except FileNotFoundError:
         print("Blender is not installed. Please install Blender to use this script.")
         sys.exit(1)
@@ -51,7 +58,6 @@ def check_blender_installation():
 
 
 def make_blender_sphere(radius: float, path: str):
-    """Generate a smooth sphere mesh via Blender Python API and save as OBJ."""
     import bpy
 
     check_blender_installation()
@@ -71,7 +77,6 @@ def make_blender_sphere(radius: float, path: str):
 
 
 def get_device(notice_level: int = 2):
-    """Initialise HOOMD on the GPU if available, otherwise CPU."""
     try:
         device = hoomd.device.GPU(notice_level=notice_level)
         print("HOOMD is running on the following GPU(s):")
@@ -82,25 +87,8 @@ def get_device(notice_level: int = 2):
     return device
 
 
-def get_gsd_snapshot(snap):
-    """Convert HOOMD snapshots to assignable GSD snapshots, including private attributes."""
-    snap_gsd = gsd.hoomd.Frame()
-    for attr in snap_gsd.__dict__:
-        data_gsd = getattr(snap_gsd, attr)
-        if hasattr(snap, attr):
-            data = getattr(snap, attr)
-            if hasattr(data_gsd, '__dict__'):
-                for prop in data_gsd.__dict__:
-                    if hasattr(data, prop):
-                        setattr(data_gsd, prop, getattr(data, prop))
-                    elif hasattr(data, f"{prop.lstrip('_')}"):
-                        setattr(data_gsd, prop, getattr(data, f"{prop.lstrip('_')}"))
-    return snap_gsd
-
-
 def get_tau(bead_length: float, bead_mass: float, T: float,
-            lj_mass: float = 1., lj_sigma: float = 1., lj_kt: float = 1.) -> float:
-    """Physical time unit (seconds) of one LJ time step."""
+            lj_mass: float = 1.0, lj_sigma: float = 1.0, lj_kt: float = 1.0) -> float:
     kB = 1.38e-23
     s = bead_length * lj_sigma
     m = bead_mass * lj_mass
@@ -112,137 +100,231 @@ def get_total_simu_time(tau, dt, n_steps):
     return tau * dt * n_steps
 
 
+# -----------------------------------------------------------------------------
+# Geometry helpers
+# -----------------------------------------------------------------------------
+
+def unit_vector(vec: np.ndarray) -> np.ndarray:
+    norm = np.linalg.norm(vec)
+    if norm < 1e-12:
+        return np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    return vec / norm
+
+
+def random_unit_vector() -> np.ndarray:
+    vec = np.random.normal(size=3)
+    return unit_vector(vec)
+
+
 def random_point_on_sphere(radius: float) -> np.ndarray:
-    """Uniform random point on the sphere of given radius."""
-    theta = np.random.uniform(0, 2 * np.pi)
-    phi = np.arccos(1 - 2 * np.random.uniform())
-    x = radius * np.sin(phi) * np.cos(theta)
-    y = radius * np.sin(phi) * np.sin(theta)
-    z = radius * np.cos(phi)
-    return np.array([x, y, z])
+    return random_unit_vector() * radius
 
 
 def random_point_in_ball(center: np.ndarray, radius: float) -> np.ndarray:
-    """Uniform random point in the ball of given radius centred on `center`."""
-    d = np.random.normal(size=3)
-    d /= np.linalg.norm(d)
-    r = radius * np.random.uniform() ** (1 / 3)
-    return center + r * d
+    direction = random_unit_vector()
+    r = radius * np.random.uniform() ** (1.0 / 3.0)
+    return center + r * direction
 
 
-def random_telomere_position(
-        radius: float,
-        near_cen: np.ndarray,
-        max_chord: float,
-        avoid: np.ndarray = None,
-        avoid_cos: float = 0.3,
-        max_trials: int = 500,
-) -> np.ndarray:
-    """
-    Sample a telomere position.
+def clamp_to_sphere(point: np.ndarray, radius: float, margin: float) -> np.ndarray:
+    max_r = max(radius - margin, 1e-6)
+    norm = np.linalg.norm(point)
+    if norm <= max_r:
+        return point
+    return point * (max_r / norm)
 
-    Preferred: on the nuclear envelope (r = radius) within `max_chord` of
-    `near_cen` and not too close to the `avoid` direction (SPB).
-    Fallback (short arms): random point within `max_chord` of `near_cen`,
-    clamped inside the envelope. This guarantees the bridge walk can reach.
-    """
-    avoid_unit = None
-    if avoid is not None and np.linalg.norm(avoid) > 1e-9:
-        avoid_unit = avoid / np.linalg.norm(avoid)
 
-    cen_r = np.linalg.norm(near_cen)
+def in_nucleolus(point: np.ndarray, center: np.ndarray, radius: float) -> bool:
+    return np.linalg.norm(point - center) <= radius
 
-    # Fast check: if the closest envelope point is already further than max_chord,
-    # don't even try the envelope — it is unreachable.
-    if abs(cen_r - radius) <= max_chord:
-        for _ in range(max_trials):
-            d = np.random.normal(size=3)
-            d /= np.linalg.norm(d)
-            if avoid_unit is not None and np.dot(d, avoid_unit) > avoid_cos:
-                continue
-            candidate = d * radius
-            if np.linalg.norm(candidate - near_cen) <= max_chord:
-                return candidate
 
-    # Fallback: sample within the ball of radius `max_chord` around the cen,
-    # clamped inside the envelope.
-    for _ in range(max_trials):
-        offset = np.random.normal(size=3)
-        offset /= np.linalg.norm(offset)
-        r = max_chord * (0.5 + 0.5 * np.random.uniform())    # biased to the shell
-        candidate = near_cen + r * offset
-        if np.linalg.norm(candidate) < radius:
+def far_from_others(point: np.ndarray, others: list[np.ndarray], min_dist: float) -> bool:
+    if min_dist <= 0.0 or len(others) == 0:
+        return True
+    for other in others:
+        if np.linalg.norm(point - other) < min_dist:
+            return False
+    return True
+
+
+def sample_centromere_position(
+        spb: np.ndarray,
+        shell_radius: float,
+        nucleus_radius: float,
+        margin: float,
+        placed: list[np.ndarray],
+        min_dist: float,
+        max_tries: int = 500) -> np.ndarray:
+
+    for _ in range(max_tries):
+        candidate = clamp_to_sphere(random_point_in_ball(spb, shell_radius), nucleus_radius, margin)
+        if far_from_others(candidate, placed, min_dist):
+            return candidate
+    return clamp_to_sphere(spb + shell_radius * random_unit_vector(), nucleus_radius, margin)
+
+
+def sample_telomere_position(
+        cen_pos: np.ndarray,
+        arm_len: int,
+        nucleus_radius: float,
+        shell_thickness: float,
+        margin: float,
+        avoid_direction: np.ndarray | None,
+        bias_away_from_spb: float,
+        nucleolus_center: np.ndarray,
+        nucleolus_radius: float,
+        prefer_nucleolus: bool,
+        placed: list[np.ndarray],
+        min_dist: float,
+        max_tries: int = 1000) -> np.ndarray:
+
+    shell_r_min = max(nucleus_radius - shell_thickness - margin, 0.5)
+    shell_r_max = max(nucleus_radius - margin, shell_r_min + 1e-6)
+    max_reach = max(arm_len, 1) * 0.98
+    avoid_unit = None if avoid_direction is None else unit_vector(avoid_direction)
+
+    best = None
+    best_score = -1e18
+
+    for _ in range(max_tries):
+        direction = random_unit_vector()
+        radius = np.random.uniform(shell_r_min, shell_r_max)
+        candidate = direction * radius
+
+        if np.linalg.norm(candidate - cen_pos) > max_reach:
+            continue
+
+        score = 0.0
+        radial_fraction = np.linalg.norm(candidate) / max(nucleus_radius, 1e-9)
+        score += 2.0 * radial_fraction
+
+        if avoid_unit is not None:
+            score -= bias_away_from_spb * max(np.dot(direction, avoid_unit), 0.0)
+
+        inside_nucleolus = in_nucleolus(candidate, nucleolus_center, nucleolus_radius)
+        if prefer_nucleolus:
+            score += 3.0 if inside_nucleolus else -1.5
+        else:
+            score += 0.3 if not inside_nucleolus else -0.8
+
+        score -= 0.05 * np.linalg.norm(candidate - cen_pos)
+
+        if far_from_others(candidate, placed, min_dist):
             return candidate
 
-    # Last-resort deterministic fallback
-    v = near_cen / max(np.linalg.norm(near_cen), 1e-9)
-    return near_cen - 0.9 * max_chord * v
+        if score > best_score:
+            best = candidate
+            best_score = score
+
+    if best is not None:
+        return best
+
+    fallback = cen_pos + unit_vector(cen_pos) * min(max_reach * 0.8, shell_r_max)
+    return clamp_to_sphere(fallback, nucleus_radius, margin)
 
 
-def bridge_random_walk(
+def grow_cubic_bridge(
         start: np.ndarray,
         end: np.ndarray,
         n_bonds: int,
-        step: float = 1.0,
-        R_sphere: float = None,
-        bias_exponent: float = 2.0,
-) -> np.ndarray:
-    """
-    Constrained bridge random walk from `start` to `end` with `n_bonds` steps.
+        bond_length: float,
+        nucleus_radius: float,
+        margin: float,
+        noise: float) -> np.ndarray:
 
-    Each bond has length `step`. The walk is biased toward the target with
-    strength proportional to (d / d_max)^bias_exponent, with a hard reachability
-    check so that the chain always arrives at `end` with all bond lengths <= step.
-
-    If R_sphere is provided, the walk is softly reflected toward the center
-    when it would exit the sphere of radius R_sphere - 0.5.
-
-    Returns positions including endpoints, shape (n_bonds + 1, 3).
-    """
     positions = np.zeros((n_bonds + 1, 3), dtype=np.float64)
     positions[0] = start
     positions[-1] = end
 
-    direct = np.linalg.norm(end - start)
-    # straight line fallback
-    if direct >= n_bonds * step:
-        for i in range(1, n_bonds):
-            t = i / n_bonds
-            positions[i] = start + t * (end - start)
+    if n_bonds == 0:
         return positions
 
-    r_max = R_sphere - 0.5 if R_sphere is not None else None
-    current = start.copy()
+    line = end - start
+    direction = unit_vector(line)
+    aux = np.array([0.0, 0.0, 1.0])
+    if abs(np.dot(direction, aux)) > 0.9:
+        aux = np.array([0.0, 1.0, 0.0])
+    e1 = unit_vector(np.cross(direction, aux))
+    e2 = unit_vector(np.cross(direction, e1))
+
     for i in range(1, n_bonds):
-        remaining = n_bonds - i
-        to_target = end - current
-        d = np.linalg.norm(to_target)
-        target_dir = to_target / max(d, 1e-9)
-        max_reach = remaining * step
-        bias = min((d / max_reach) ** bias_exponent, 0.95) if max_reach > 0 else 1.0
+        t = i / n_bonds
+        base = (1.0 - t) * start + t * end
+        envelope = np.sin(np.pi * t)
+        amp1 = np.random.normal(scale=noise * envelope)
+        amp2 = np.random.normal(scale=noise * envelope)
+        candidate = base + amp1 * e1 + amp2 * e2
+        positions[i] = clamp_to_sphere(candidate, nucleus_radius, margin)
 
-        rnd = np.random.normal(size=3)
-        rnd /= np.linalg.norm(rnd)
-        direction = bias * target_dir + (1. - bias) * rnd
-        n = np.linalg.norm(direction)
-        direction = direction / n if n > 1e-9 else target_dir
-
-        candidate = current + step * direction
-        # reachability check
-        if np.linalg.norm(end - candidate) > max_reach:
-            candidate = current + step * target_dir
-
-        # sphere constraint
-        if r_max is not None and np.linalg.norm(candidate) > r_max:
-            inward = -current / max(np.linalg.norm(current), 1e-9)
-            direction = 0.5 * target_dir + 0.5 * inward
-            n = np.linalg.norm(direction)
-            direction = direction / n if n > 1e-9 else inward
-            candidate = current + step * direction
-            if np.linalg.norm(end - candidate) > max_reach:
-                candidate = current + step * target_dir
-
-        positions[i] = candidate
-        current = candidate
+    # rescale segment-wise to keep backbone distances close to bond_length
+    for _ in range(3):
+        for i in range(1, n_bonds):
+            prev_pos = positions[i - 1]
+            next_pos = positions[i + 1]
+            target_prev = prev_pos + bond_length * unit_vector(positions[i] - prev_pos)
+            target_next = next_pos + bond_length * unit_vector(positions[i] - next_pos)
+            positions[i] = clamp_to_sphere(0.5 * (target_prev + target_next), nucleus_radius, margin)
 
     return positions
+
+
+def place_chromosome_arm(start: np.ndarray, end: np.ndarray, n_bonds: int,
+                         bond_length: float, nucleus_radius: float, margin: float,
+                         placed: list[np.ndarray], min_dist: float,
+                         nucleolus_center: np.ndarray, nucleolus_radius: float,
+                         allow_nucleolus: bool, noise: float) -> np.ndarray:
+    """
+    Polychrom-inspired compromise:
+    start from a smooth bridge between anchors, then reject/repair only when local
+    packing is too aggressive. This gives homogeneous volume filling without the
+    fragility of a pure self-avoiding growth process.
+    """
+    if n_bonds == 0:
+        return np.asarray([start], dtype=np.float64)
+
+    relax_schedule = [1.0, 0.9, 0.8, 0.7, 0.6, 0.45, 0.3, 0.15, 0.0]
+
+    for relax in relax_schedule:
+        min_dist_eff = min_dist * relax
+        bridge = grow_cubic_bridge(
+            start=start,
+            end=end,
+            n_bonds=n_bonds,
+            bond_length=bond_length,
+            nucleus_radius=nucleus_radius,
+            margin=margin,
+            noise=noise,
+        )
+
+        valid = True
+        for point in bridge[1:-1]:
+            if not allow_nucleolus and in_nucleolus(point, nucleolus_center, nucleolus_radius):
+                valid = False
+                break
+            if not far_from_others(point, placed, min_dist_eff):
+                valid = False
+                break
+        if valid:
+            return bridge
+
+    return grow_cubic_bridge(
+        start=start,
+        end=end,
+        n_bonds=n_bonds,
+        bond_length=bond_length,
+        nucleus_radius=nucleus_radius,
+        margin=margin,
+        noise=0.15 * noise,
+    )
+
+
+def count_overlaps(positions: np.ndarray, cutoff: float) -> int:
+    if cutoff <= 0.0:
+        return 0
+    n = len(positions)
+    bad = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            if np.linalg.norm(positions[i] - positions[j]) < cutoff:
+                bad += 1
+    return bad
