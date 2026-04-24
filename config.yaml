@@ -1,55 +1,48 @@
-seed: 42
-bin_size: 10000
-nucleus_radius: 20.0
-spb_wall_fraction: 0.9
-rabl_cen_shell: 2
-blender: false
-notice_level: 2
+# ─── Geometry / genome ────────────────────────────────────────────────────────
+seed:               42
+bin_size:           5000      # genomic resolution (bp / bead)
+nucleus_radius:     20.0       # nuclear radius (sigma; 1 sigma ≈ 50 nm → R ≈ 1 µm)
+spb_wall_fraction:  0.95       # SPB position along −X axis, as fraction of R
+rabl_cen_shell:     5.0        # centromeres seeded within this ball around SPB (init only; FIRE pulls them to r0_cen_spb=1)
+blender:            true       # generate OBJ sphere mesh for Blender / OVITO
+notice_level:       2
 
-k_fene: 30.0
-r0_fene: 1.5
+# ─── WCA repulsion (purely repulsive LJ, r_cut = 2^(1/6) sigma) ───────────────
+lj_epsilon:  1.0
+lj_sigma:    1.0
+lj_mass:     1.0
+lj_r_cut:    1.12246           # 2^(1/6) — WCA cutoff
+lj_kt:       1.0
 
-k_cen_spb: 6.0
-r0_cen_spb: 1.6
+# ─── FENE backbone bonds (FENEWCA) ────────────────────────────────────────────
+k_fene:   30.0
+r0_fene:   1.5                 # max extension; bond length ≈ 1.0 at init → safe
 
-k_angle_harmonic: 2.0
-r0_angle_harmonic: 165.0
+# ─── Centromere–SPB tether (harmonic) ─────────────────────────────────────────
+k_cen_spb:   40.0
+r0_cen_spb:   1.0
 
-lj_epsilon: 1.0
-lj_sigma: 1.0
-lj_mass: 1.0
-lj_r_cut: 1.122462048309373
-lj_kt: 1.0
+# ─── Bending rigidity (harmonic angle, equilibrium = 180°) ───────────────────
+k_angle:         2.0
+r0_angle:      180             # degrees; converted to radians in Protocol
 
-epsilon_rdna: 1.25
-r_cut_rdna: 1.6
-nucleolus_fraction: 0.33
-nucleolus_axis: [1.0, 0.0, 0.0]
-nucleolus_bias: 0.35
-nucleolus_soft_pull: 0.03
+# ─── rDNA self-attraction (nucleolus compaction) ──────────────────────────────
+epsilon_rdna:  2.0             # > lj_epsilon to create an attractive well
+r_cut_rdna:    2.5             # > 2^(1/6) to include the LJ minimum
 
-backbone_bond_length: 0.95
-backbone_margin: 0.8
-min_initial_separation: 0.72
-init_max_tries: 500
-telomere_shell_thickness: 1.8
-telomere_bias_away_from_spb: 0.35
-bridge_noise: 0.55
+# ─── Physical parameters ──────────────────────────────────────────────────────
+temp:        300
+bead_length: 5.0e-8            # bead diameter (m); 50 nm
+bead_mass:   5.0e-9            # bead mass (kg)
 
-pre_relax_epsilon: 0.20
-pre_relax_steps: 10000
-displacement_cap: 0.02
+# ─── FIRE calibration ─────────────────────────────────────────────────────────
+dt_fire:          0.0005
+force_fire:       true         # always redo FIRE when barcode is new
+n_fire_blocks:    100
+n_fire_steps:     1000
+fire_dump_period: 200
 
-temp: 300
-bead_length: 3e-08
-bead_mass: 1e-21
-
-dt_fire: 0.0005
-force_fire: true
-n_fire_blocks: 100
-n_fire_steps: 1000
-fire_dump_period: 100
-
-dt_langevin: 0.002
-n_run_steps: 0
-run_dump_period: 5000
+# ─── Production run (Langevin) ────────────────────────────────────────────────
+dt_langevin:     0.005
+n_run_steps:     100000
+run_dump_period: 100
