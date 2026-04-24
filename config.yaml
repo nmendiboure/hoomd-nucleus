@@ -27,9 +27,19 @@ r0_cen_spb:   1.0
 k_angle:         2.0
 r0_angle:      180             # degrees; converted to radians in Protocol
 
-# ─── rDNA self-attraction (nucleolus compaction) ──────────────────────────────
+# ─── rDNA self-attraction (local cohesion within the nucleolus) ───────────────
 epsilon_rdna:  2.0             # > lj_epsilon to create an attractive well
 r_cut_rdna:    2.5             # > 2^(1/6) to include the LJ minimum
+
+# ─── Nucleolus compartment (territorial confinement) ──────────────────────────
+# The nucleolus occupies ~1/3 of nuclear volume in yeast (Rabl configuration).
+# nucleolus_volume_fraction drives the target radius: R_nuc = R * f^(1/3)
+# nucleolus_center_fraction places the center at fraction*R on the anti-SPB axis.
+# k_nucleolus is the harmonic restoring force (kT/sigma^2) that pulls rDNA beads
+# back into the compartment when they diffuse outside; 0 disables the force.
+nucleolus_volume_fraction: 0.33   # ~1/3 nuclear volume
+nucleolus_center_fraction: 0.25   # center at 0.25*R on +X axis (anti-SPB side)
+k_nucleolus:               2.0    # soft restoring force strength
 
 # ─── Physical parameters ──────────────────────────────────────────────────────
 temp:        300

@@ -35,9 +35,14 @@ class Protocol:
         self.lj_r_cut   = 0.0
         self.lj_kt      = 0.0
 
-        # rDNA self-attraction (nucleolus)
+        # rDNA self-attraction (local cohesion)
         self.epsilon_rdna = 0.0
         self.r_cut_rdna   = 0.0
+
+        # Nucleolus compartment (territorial confinement)
+        self.nucleolus_volume_fraction = 0.33
+        self.nucleolus_center_fraction = 0.25
+        self.k_nucleolus               = 0.0
 
         # Physical parameters
         self.temp        = 0.0
@@ -72,6 +77,18 @@ class Protocol:
         )
 
     @property
+    def nucleolus_radius(self) -> float:
+        """Target nucleolus radius such that V_nuc/V_nuc = nucleolus_volume_fraction."""
+        return self.nucleus_radius * self.nucleolus_volume_fraction ** (1.0 / 3.0)
+
+    @property
+    def nucleolus_center(self):
+        """Nucleolus center on the anti-SPB (+X) axis."""
+        return np.array(
+            [self.nucleolus_center_fraction * self.nucleus_radius, 0.0, 0.0]
+        )
+
+    @property
     def uid(self):
         return self._uid
 
@@ -102,6 +119,8 @@ class Protocol:
             f"{self.lj_epsilon}{self.lj_sigma}{self.lj_mass}"
             f"{self.lj_r_cut}{self.lj_kt}"
             f"{self.epsilon_rdna}{self.r_cut_rdna}"
+            f"{self.nucleolus_volume_fraction}{self.nucleolus_center_fraction}"
+            f"{self.k_nucleolus}"
             f"{self.temp}{self.bead_length}{self.bead_mass}"
             f"{self.dt_fire}{self.n_fire_blocks}{self.n_fire_steps}"
             f"{self.dt_langevin}{self.n_run_steps}"

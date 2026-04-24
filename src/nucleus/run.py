@@ -102,7 +102,20 @@ def run(config_path: str, outdir: str = None):
     slj_wall.params.default = dict(epsilon=eps, sigma=sigma, r_cut=r_wca)
     slj_wall.params["spb"]  = dict(epsilon=0.0,  sigma=sigma, r_cut=0.0)
 
-    forces_list = [fene_bonds, harmonic_bonds, harmonic_angles, slj, slj_wall]
+    # FIRE uses bonded + pair + wall forces only (no nucleolus confinement).
+    fire_forces = [fene_bonds, harmonic_bonds, harmonic_angles, slj, slj_wall]
+
+    # Nucleolus territorial confinement (production run only).
+    # Soft harmonic restoring force: F = -k*(r-R_nuc)*r_hat when r > R_nuc.
+    nuc_force = None
+    if ptc.k_nucleolus > 0:
+        nuc_force = custom.NucleolusForce(
+            rdna_ids = rdna_ids,
+            center   = ptc.nucleolus_center,
+            radius   = ptc.nucleolus_radius,
+            k        = ptc.k_nucleolus,
+        )
+    run_forces = fire_forces + ([nuc_force] if nuc_force is not None else [])
 
     # --- Thermodynamic observables -----------------------------------------
     thermo = hoomd.md.compute.ThermodynamicQuantities(filter=group_chromatin)
@@ -130,7 +143,7 @@ def run(config_path: str, outdir: str = None):
             gsd_writer   = gsd_fire_writer,
             n_particles  = n_particles,
             thermo       = thermo,
-            forces       = forces_list,
+            forces       = fire_forces,
             tol          = 1e-2,
             spb_idx      = spb_idx,
         )
@@ -146,7 +159,7 @@ def run(config_path: str, outdir: str = None):
     run_integrator = hoomd.md.Integrator(
         dt      = ptc.dt_langevin,
         methods = [langevin],
-        forces  = forces_list,
+        forces  = run_forces,
     )
     simulation.operations.integrator = run_integrator
 

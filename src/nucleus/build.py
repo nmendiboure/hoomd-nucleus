@@ -303,10 +303,13 @@ def set_chromosomes(protocol, npz_path=None):
 
     # ── Extra rDNA chain (tandem repeat copies beyond reference genome) ───
     if n_extra > 0:
-        # Seed the chain at a random site in the anti-SPB hemisphere (+X side)
-        antispb_center = np.array([R * 0.55, 0.0, 0.0])
+        # Seed within the nucleolus compartment so rdna–rdna attraction keeps
+        # them co-localised from the start, avoiding the long equilibration
+        # needed when they are seeded uniformly in the anti-SPB hemisphere.
+        nuc_center = protocol.nucleolus_center
+        R_nuc      = protocol.nucleolus_radius
         start_pos, start_key = _sample_in_ball(
-            antispb_center, R * 0.35, occupied, R, rng
+            nuc_center, R_nuc, occupied, R, rng
         )
         occupied.add(start_key)
         positions[n_chrom] = start_pos
