@@ -102,20 +102,11 @@ def run(config_path: str, outdir: str = None):
     slj_wall.params.default = dict(epsilon=eps, sigma=sigma, r_cut=r_wca)
     slj_wall.params["spb"]  = dict(epsilon=0.0,  sigma=sigma, r_cut=0.0)
 
-    # FIRE uses bonded + pair + wall forces only (no nucleolus confinement).
+    # FIRE and production share the same force set. The nucleolus emerges
+    # from rdna-rdna attraction (epsilon_rdna) plus the directional initial
+    # placement (rdna_anchor_fraction in build); no explicit confinement.
     fire_forces = [fene_bonds, harmonic_bonds, harmonic_angles, slj, slj_wall]
-
-    # Nucleolus territorial confinement (production run only).
-    # Soft harmonic restoring force: F = -k*(r-R_nuc)*r_hat when r > R_nuc.
-    nuc_force = None
-    if ptc.k_nucleolus > 0:
-        nuc_force = custom.NucleolusForce(
-            rdna_ids = rdna_ids,
-            center   = ptc.nucleolus_center,
-            radius   = ptc.nucleolus_radius,
-            k        = ptc.k_nucleolus,
-        )
-    run_forces = fire_forces + ([nuc_force] if nuc_force is not None else [])
+    run_forces  = fire_forces
 
     # --- Thermodynamic observables -----------------------------------------
     thermo = hoomd.md.compute.ThermodynamicQuantities(filter=group_chromatin)

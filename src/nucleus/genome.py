@@ -57,19 +57,14 @@ CEN_POS_BP = [
 # ---------------------------------------------------------------------------
 # rDNA locus on chr XII (0-indexed = 11)
 # The reference annotation spans only ~18 kb; the actual tandem array extends
-# to the end of the right arm.  We mark all right-arm beads beyond
-# RDNA_START_BP as "rdna" to represent the full nucleolus compartment.
-#
-# In reality the array contains N tandem copies of ~9 kb each (N ≈ 150 in
-# lab strains, 22–227 in wild isolates; Sharma et al. 2022).  The reference
-# genome collapses these to a single copy, so the right-arm beads alone
-# under-represent the nucleolus mass by ~10×.  Extra copies are added as a
-# separate rDNA chain via the `n_rdna_copies` simulation parameter.
+# to the end of the right arm. We mark all right-arm beads from RDNA_START_BP
+# onward as "rdna". The nucleolus is not modelled as a separate compartment:
+# strong rdna-rdna attraction (epsilon_rdna) self-condenses these beads into
+# a compact body, anchored at the anti-SPB pole by initial placement.
 # ---------------------------------------------------------------------------
-RDNA_CHR_IDX   = 11
-RDNA_UNIT_BP   = 9000       # one rDNA repeat unit (9 kb)
-RDNA_START_BP  = 450000     # start of first rDNA unit (Petes 1979)
-RDNA_END_BP    = 490000     # reference cluster boundary
+RDNA_CHR_IDX     = 11
+RDNA_START_BP    = 450000   # start of first rDNA unit (Petes 1979)
+RDNA_END_BP      = 490000   # end of first rDNA unit (Petes 1979)
 RDNA_FULL_END_BP = 1078177  # full right arm treated as rDNA / nucleolus
 
 # ---------------------------------------------------------------------------
@@ -103,7 +98,7 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
     end_bp   = start_bp + bin_size
 
     if chr_idx == RDNA_CHR_IDX:
-        if end_bp > RDNA_START_BP and start_bp < RDNA_END_BP:
+        if end_bp > RDNA_START_BP and start_bp < RDNA_FULL_END_BP:
             return "rdna"
 
     if start_bp <= CEN_POS_BP[chr_idx] < end_bp:
@@ -112,20 +107,20 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
     return "dna"
 
 
-def build_chromatin_arrays(bin_size: int, n_extra_rdna: int = 0):
+def build_chromatin_arrays(bin_size: int):
     """
-    Build ordered arrays describing all chromatin beads.
+    Build ordered arrays describing all chromatin beads (reference genome).
 
-    The reference genome collapses the rDNA tandem array to a single copy on
-    chr XII.  `n_extra_rdna` additional rDNA beads are inserted in-line into
-    the chr XII chain at the start of the reference rDNA cluster, so the full
-    tandem array is one contiguous backbone (no separate floating chain).
+    The chr XII rDNA region (RDNA_START_BP → RDNA_FULL_END_BP, ~628 kb) is
+    typed as 'rdna' along the chr XII chain. No separate ballast chain is
+    used: the nucleolus emerges in production via strong rDNA–rDNA attraction
+    plus a directional bias during initial placement.
 
     Returns
     -------
     typeid   : ndarray (N,)   int, index into BEAD_TYPES
     chr_id   : ndarray (N,)   int, chromosome index for each bead
-    l_poly   : list[int]      beads per chromosome (chr XII includes extras)
+    l_poly   : list[int]      beads per chromosome
     cen_ids  : ndarray (16,)  global index of each centromere bead
     telo_ids : ndarray (32,)  global index of telomere beads (5' then 3' per chr)
     rdna_ids : ndarray        global indices of all rdna beads
@@ -139,13 +134,10 @@ def build_chromatin_arrays(bin_size: int, n_extra_rdna: int = 0):
     telo_ids = np.zeros(2 * N_CHR, dtype=np.int32)
     rdna_ids = []
 
-    rdna_insert_local = max(1, RDNA_START_BP // bin_size)
-
     g = 0
     for c in range(N_CHR):
         n = chr_n_beads(c, bin_size)
-        n_extra_here = n_extra_rdna if c == RDNA_CHR_IDX else 0
-        l_poly.append(n + n_extra_here)
+        l_poly.append(n)
         for i in range(n):
             btype = bead_type_of(c, i, n, bin_size)
             typeid.append(type_map[btype])
@@ -157,13 +149,6 @@ def build_chromatin_arrays(bin_size: int, n_extra_rdna: int = 0):
             elif btype == "rdna":
                 rdna_ids.append(g)
             g += 1
-
-            if n_extra_here and i == rdna_insert_local:
-                for _ in range(n_extra_here):
-                    typeid.append(type_map["rdna"])
-                    chr_id.append(c)
-                    rdna_ids.append(g)
-                    g += 1
 
     return (
         np.array(typeid, dtype=np.int32),
