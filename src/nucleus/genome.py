@@ -59,8 +59,15 @@ CEN_POS_BP = [
 # The reference annotation spans only ~18 kb; the actual tandem array extends
 # to the end of the right arm.  We mark all right-arm beads beyond
 # RDNA_START_BP as "rdna" to represent the full nucleolus compartment.
+#
+# In reality the array contains N tandem copies of ~9 kb each (N ≈ 150 in
+# lab strains, 22–227 in wild isolates; Sharma et al. 2022).  The reference
+# genome collapses these to a single copy, so the right-arm beads alone
+# under-represent the nucleolus mass by ~10×.  Extra copies are added as a
+# separate rDNA chain via the `n_rdna_copies` simulation parameter.
 # ---------------------------------------------------------------------------
 RDNA_CHR_IDX   = 11
+RDNA_UNIT_BP   = 9000           # one rDNA repeat unit (9 kb)
 RDNA_START_BP  = 451418
 RDNA_END_BP    = 468931     # reference cluster boundary
 RDNA_FULL_END_BP = 1078177  # full right arm treated as rDNA / nucleolus

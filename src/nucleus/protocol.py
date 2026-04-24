@@ -16,6 +16,7 @@ class Protocol:
         self.nucleus_radius    = 0.0
         self.spb_wall_fraction = 0.0
         self.rabl_cen_shell    = 0.0
+        self.n_rdna_copies     = 0    # extra rDNA tandem repeat copies (0 = reference only)
         self.blender           = False
         self.notice_level      = 2
 
@@ -94,6 +95,7 @@ class Protocol:
         params = (
             f"{self.seed}{self.bin_size}{self.nucleus_radius}"
             f"{self.spb_wall_fraction}{self.rabl_cen_shell}"
+            f"{self.n_rdna_copies}"
             f"{self.k_fene}{self.r0_fene}"
             f"{self.k_cen_spb}{self.r0_cen_spb}"
             f"{self.k_angle}{self.r0_angle}"

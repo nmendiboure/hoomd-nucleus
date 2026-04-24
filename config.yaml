@@ -4,6 +4,7 @@ bin_size:           5000      # genomic resolution (bp / bead)
 nucleus_radius:     20.0       # nuclear radius (sigma; 1 sigma ≈ 50 nm → R ≈ 1 µm)
 spb_wall_fraction:  0.95       # SPB position along −X axis, as fraction of R
 rabl_cen_shell:     5.0        # centromeres seeded within this ball around SPB (init only; FIRE pulls them to r0_cen_spb=1)
+n_rdna_copies:      150        # tandem rDNA repeat copies (lab strain ≈150; wild ≈22–227; Sharma et al. 2022)
 blender:            true       # generate OBJ sphere mesh for Blender / OVITO
 notice_level:       2
 
