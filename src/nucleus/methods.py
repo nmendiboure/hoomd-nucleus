@@ -3,9 +3,7 @@ import shutil
 import subprocess
 import sys
 
-import gsd.hoomd
 import hoomd
-import numpy as np
 
 
 # ---------------------------------------------------------------------------
