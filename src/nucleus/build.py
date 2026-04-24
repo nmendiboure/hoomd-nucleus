@@ -9,20 +9,26 @@ Algorithm
 
 2. SPB: snap to the nearest lattice site on the −X pole.
 
-3. For each chromosome (longest first, to ease packing):
-   a. Centromere: nearest free lattice site within `rabl_cen_shell` of the SPB.
-   b. Left arm  (cen → tel 5'): biased SAW with bias = anti_SPB + outward + perp.
-   c. Right arm (cen → tel 3'): same anti-SPB + outward component, but −perp
-      so the two arms diverge into opposite half-spaces and do not block each other.
-   d. For chr XII the rDNA arm has an extra +X bias → nucleolus on anti-SPB side.
-      Tandem rDNA copies (n_rdna_copies) are inserted directly into the chr XII
-      backbone at the rDNA locus, so the full array is one contiguous chain.
+3. For each chromosome (longest first), wrapped in a 32-attempt retry loop
+   that resamples cen + arm orientation if any segment SAW fails:
+   a. Centromere: random free site within `rabl_cen_shell` of the SPB,
+      requiring ≥ 2 free neighbours so arms can exit.
+   b. Left arm  (cen → tel 5'): biased SAW (anti-SPB + lateral perp).
+   c. Right arm (cen → tel 3'): biased SAW (anti-SPB − lateral perp), or
+      the chr XII 3-segment placer for the rDNA-bearing chromosome.
 
-4. Tiny Gaussian jitter (0.05 sigma) breaks cubic symmetry without violating
-   FENE bond lengths (bond length stays ≈ 1.0, well below r0_fene = 1.5).
+4. Chr XII (right arm contains the rDNA tandem array):
+   a. DNA approach (cen → first rDNA bead): SAW biased toward
+      `nucleolus_center`.
+   b. rDNA fill: PURE (unbiased) SAW confined to the nucleolus sphere.
+      Started from a free in-sphere neighbour of the approach endpoint.
+      Density inside the nucleolus is low (~2–5 %), so the SAW almost
+      never blocks; if it does, a clear error is raised (no silent fallback).
+   c. Exit (last rDNA bead → telomere): SAW biased radially outward.
 
-5. FIRE minimization relaxes bond/angle geometry.  Because there are no
-   overlaps, convergence is fast and robust.
+5. Gaussian jitter (0.05 σ) breaks cubic symmetry without violating FENE bonds.
+
+6. FIRE relaxes bond/angle geometry. No overlaps by construction → fast.
 """
 
 import numpy as np
@@ -42,18 +48,25 @@ _DIRS = np.array(
 # Lattice helpers
 # ---------------------------------------------------------------------------
 
-def _sample_in_ball(center, radius, occupied, R, rng, n_tries=500):
+def _sample_in_ball(center, radius, occupied, R, rng, n_tries=500,
+                    min_free_neighbors=0):
     """
     Return (position, key) of a RANDOM free lattice site within `radius` of
     `center`, sampled uniformly in the ball (not the nearest-first).
 
-    Using random sampling (rather than always picking the nearest free site)
-    spreads beads evenly over the ball and avoids creating a dense cluster at
-    the nearest point — critical when many beads share the same target (e.g.
-    all 16 centromeres placed near the SPB).
+    `min_free_neighbors` (0–6): require the chosen site to have at least this
+    many of its 6 cubic neighbours free. Used for centromere placement so
+    chromosome arms can grow out of the dense SPB cluster.
 
     Falls back to a systematic search if random sampling fails.
     """
+    def _free_neigh(key):
+        kx, ky, kz = key
+        return sum(
+            1 for d in _DIRS
+            if (kx + int(d[0]), ky + int(d[1]), kz + int(d[2])) not in occupied
+        )
+
     for _ in range(n_tries):
         # Uniform point in the ball: random direction × r^(1/3)-scaled radius
         d  = rng.normal(size=3);  d /= np.linalg.norm(d)
@@ -62,8 +75,11 @@ def _sample_in_ball(center, radius, occupied, R, rng, n_tries=500):
         if np.linalg.norm(p) > R - 1.0:
             continue
         key = tuple(p.astype(int))
-        if key not in occupied:
-            return p, key
+        if key in occupied:
+            continue
+        if min_free_neighbors > 0 and _free_neigh(key) < min_free_neighbors:
+            continue
+        return p, key
 
     # Fallback: systematic scan (rarely needed)
     ri = int(np.ceil(radius)) + 1
@@ -86,7 +102,7 @@ def _sample_in_ball(center, radius, occupied, R, rng, n_tries=500):
 
 
 def _grow_arm(start, n_steps, occupied, R, bias, strength, rng,
-              max_backtrack=100):
+              max_backtrack=2000):
     """
     Grow a polymer arm of `n_steps` beads starting from `start` (already in
     `occupied`) using a biased self-avoiding walk on the cubic lattice.
@@ -160,38 +176,214 @@ def _grow_arm(start, n_steps, occupied, R, bias, strength, rng,
 
 
 def _grow_arm_safe(start, n_steps, occupied, R, bias, strength, rng,
-                   n_attempts=8):
+                   n_attempts=64, label="arm"):
     """
-    Wrapper: try `_grow_arm` up to `n_attempts` times, then fall back to a
-    straight line (which may overlap other chains — FIRE will resolve it).
+    Wrapper: try `_grow_arm` up to `n_attempts` times. Raise on failure so
+    callers cannot silently produce a bad configuration (no straight-line
+    fallback, which used to create overlapping chains and FENE explosions).
     """
     for _ in range(n_attempts):
         result = _grow_arm(start, n_steps, occupied, R, bias, strength, rng)
         if result is not None:
             return result
+    raise RuntimeError(
+        f"[build] biased SAW failed for '{label}' (n={n_steps}). "
+        "Lattice too crowded — try larger nucleus_radius, smaller bin_size, "
+        "or fewer rDNA copies."
+    )
 
-    print(f"[build] SAW fallback (n={n_steps}): unit-step random walk.")
-    d    = bias / (np.linalg.norm(bias) + 1e-9)
-    prev = start.copy()
-    pos  = [prev]
-    for _ in range(1, n_steps + 1):
-        # Bend inward when close to wall, to avoid piling beads on the surface
-        if np.linalg.norm(prev) > R - 2.5:
-            inward = -prev / (np.linalg.norm(prev) + 1e-9)
-            d = d + inward
-            d /= np.linalg.norm(d)
-        nxt = prev + d
-        r   = np.linalg.norm(nxt)
-        if r > R - 1.0:
-            nxt = nxt * (R - 1.0) / r
-            # Perturb direction to keep moving along the surface
-            d = rng.normal(size=3)
-            d -= d.dot(nxt / (np.linalg.norm(nxt) + 1e-9)) * (nxt / (np.linalg.norm(nxt) + 1e-9))
-            d /= (np.linalg.norm(d) + 1e-9)
-        occupied.add(tuple(np.round(nxt).astype(int)))
+
+# ---------------------------------------------------------------------------
+# Nucleolus compartment helpers
+# ---------------------------------------------------------------------------
+
+def _nucleolus_sites(center, R_nuc, R_outer):
+    """
+    Enumerate integer lattice sites inside the nucleolus sphere
+    (||p - center|| < R_nuc - 0.5) AND inside the nuclear sphere
+    (||p|| < R_outer - 1.0).
+
+    Returns a set of integer 3-tuples (lattice keys).
+    """
+    cx, cy, cz = np.round(center).astype(int)
+    R_int = int(np.ceil(R_nuc)) + 1
+    sites = set()
+    R_nuc_eff = R_nuc - 0.5
+    R_out_eff = R_outer - 1.0
+    for dx in range(-R_int, R_int + 1):
+        for dy in range(-R_int, R_int + 1):
+            for dz in range(-R_int, R_int + 1):
+                key = (cx + dx, cy + dy, cz + dz)
+                p = np.array(key, dtype=float)
+                if np.linalg.norm(p - center) > R_nuc_eff:
+                    continue
+                if np.linalg.norm(p) > R_out_eff:
+                    continue
+                sites.add(key)
+    return sites
+
+
+def _grow_in_sphere(start, n_steps, occupied, sphere_center, sphere_radius,
+                    rng, max_backtrack=2000, label="rdna_fill"):
+    """
+    Pure (unbiased) self-avoiding walk constrained to a sphere.
+
+    Used for the rDNA fill inside the nucleolus: density is low (~2–5 %), so
+    no directional bias is needed, and a uniform random walk fills the
+    compartment naturally.
+
+    Raises RuntimeError on failure (no silent fallback).
+    """
+    pos  = [start.copy()]
+    keys = [tuple(start.astype(int))]
+    bt   = 0
+    total     = 0
+    max_total = (n_steps + 1) * 500
+    R_eff     = sphere_radius - 0.5
+
+    while len(pos) - 1 < n_steps:
+        total += 1
+        if total > max_total:
+            raise RuntimeError(
+                f"[build] '{label}' exceeded {max_total} steps. "
+                "Nucleolus too small — increase nucleolus_volume_fraction."
+            )
+
+        cur   = pos[-1]
+        valid = []
+        for d in _DIRS:
+            nxt = cur + d
+            key = tuple(nxt.astype(int))
+            if key in occupied:
+                continue
+            if np.linalg.norm(nxt - sphere_center) > R_eff:
+                continue
+            valid.append((nxt, key))
+
+        if not valid:
+            if bt >= max_backtrack or len(pos) <= 1:
+                raise RuntimeError(
+                    f"[build] '{label}' blocked after {bt} backtracks "
+                    f"({len(pos) - 1}/{n_steps} beads placed). "
+                    "Nucleolus saturated — reduce n_rdna_copies or increase "
+                    "nucleolus_volume_fraction."
+                )
+            occupied.discard(keys.pop())
+            pos.pop()
+            bt += 1
+            continue
+
+        nxt, key = valid[int(rng.integers(len(valid)))]
         pos.append(nxt)
-        prev = nxt
+        keys.append(key)
+        occupied.add(key)
+        bt = 0
     return pos
+
+
+
+
+# ---------------------------------------------------------------------------
+# Chr XII right-arm placer (3-segment: approach + rDNA fill + exit)
+# ---------------------------------------------------------------------------
+
+def _place_chr_xii_right_arm(cen_pos, s, cen_loc, n,
+                             rdna_first, rdna_last, n_fill,
+                             nuc_center, R_nuc,
+                             occupied, R, positions,
+                             bias_right, anti_spb, rng):
+    """
+    Place the chr XII right arm in three segments:
+
+      A. Approach (DNA, cen+1 → first rDNA bead): biased SAW toward
+         `nuc_center`. Allowed to traverse nucleolus volume freely.
+      B. rDNA fill: pure SAW confined to the nucleolus sphere
+         (`_grow_in_sphere`). Seeded at a free site adjacent to the
+         approach endpoint that is INSIDE the nucleolus sphere.
+      C. Exit (last rDNA bead → telomere): biased SAW, radial outward.
+    """
+    # ── A. Approach ───────────────────────────────────────────────────────
+    n_approach   = max(0, rdna_first - cen_loc - 1) if rdna_first >= 0 else (n - 1 - cen_loc)
+    approach_end = cen_pos
+    if n_approach > 0:
+        bias_app = nuc_center - cen_pos
+        nrm      = float(np.linalg.norm(bias_app))
+        bias_app = bias_app / nrm if nrm > 1e-9 else bias_right
+        arm = _grow_arm_safe(
+            cen_pos, n_approach, occupied, R,
+            bias=bias_app, strength=1.5, rng=rng,
+            label="chrXII_approach",
+        )
+        for k in range(1, n_approach + 1):
+            positions[s + cen_loc + k] = arm[k]
+        approach_end = arm[-1]
+
+    if n_fill <= 0:
+        return
+
+    # ── B. rDNA fill ───────────────────────────────────────────────────────
+    # Find a free entry site INSIDE the nucleolus sphere within 1.5 σ of
+    # `approach_end`. Try direct neighbours first, then a small local scan.
+    R_nuc_eff = R_nuc - 0.5
+    entry_pos = entry_key = None
+    for d in _DIRS:
+        cand = approach_end + d
+        key  = tuple(cand.astype(int))
+        if key in occupied:
+            continue
+        if np.linalg.norm(cand - nuc_center) > R_nuc_eff:
+            continue
+        entry_pos, entry_key = cand, key
+        break
+    if entry_key is None:
+        # Local scan: any free in-sphere site within 1.5 σ of approach_end.
+        best_d = 1.5 + 1e-9
+        ae_int = np.round(approach_end).astype(int)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    key  = (int(ae_int[0]+dx), int(ae_int[1]+dy), int(ae_int[2]+dz))
+                    cand = np.array(key, dtype=float)
+                    if key in occupied:
+                        continue
+                    if np.linalg.norm(cand - nuc_center) > R_nuc_eff:
+                        continue
+                    d_a = float(np.linalg.norm(cand - approach_end))
+                    if d_a < best_d:
+                        best_d, entry_pos, entry_key = d_a, cand, key
+    if entry_key is None:
+        raise RuntimeError(
+            "[build] chr XII approach endpoint has no free in-nucleolus "
+            "neighbour within 1.5 σ. Try a different seed or increase "
+            "nucleolus_volume_fraction."
+        )
+
+    occupied.add(entry_key)
+    positions[s + rdna_first] = entry_pos
+
+    if n_fill > 1:
+        fill = _grow_in_sphere(
+            entry_pos, n_fill - 1, occupied, nuc_center, R_nuc, rng,
+            label="chrXII_rdna_fill",
+        )
+        for k in range(1, n_fill):
+            positions[s + rdna_first + k] = fill[k]
+        fill_end = fill[-1]
+    else:
+        fill_end = entry_pos
+
+    # ── C. Exit, biased radially outward ───────────────────────────────────
+    n_exit = n - 1 - rdna_last
+    if n_exit > 0:
+        nrm = float(np.linalg.norm(fill_end))
+        bias_out = (fill_end / nrm) if nrm > 1e-9 else anti_spb
+        arm = _grow_arm_safe(
+            fill_end, n_exit, occupied, R,
+            bias=bias_out, strength=1.5, rng=rng,
+            label="chrXII_exit",
+        )
+        for k in range(1, n_exit + 1):
+            positions[s + rdna_last + k] = arm[k]
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +437,39 @@ def set_chromosomes(protocol, npz_path=None):
     # ── Global anti-SPB direction (SPB at −X → anti_spb = +X) ─────────────
     anti_spb = np.array([1.0, 0.0, 0.0])
 
+    # ── Nucleolus geometry ────────────────────────────────────────────────
+    # The nucleolus is NOT reserved against other chromosomes: their +X bias
+    # rarely lands them in a small +0.25R-centred sphere, and forcing strict
+    # exclusion creates blocked SAWs around the boundary. The chr XII rDNA
+    # segment uses _grow_in_sphere so it stays inside the nucleolus by
+    # construction; any non-rDNA bead that happens to drift inside is
+    # cosmetic and is fixed by Langevin equilibration.
+    nuc_center = protocol.nucleolus_center
+    R_nuc      = protocol.nucleolus_radius
+
+    # Find the rDNA bead range on chr XII to size the fill segment.
+    typeid_arr = np.asarray(typeid)
+    rdna_type  = gn.BEAD_TYPES.index("rdna")
+    s_xii      = int(np.concatenate([[0], np.cumsum(l_poly[:-1])])[gn.RDNA_CHR_IDX])
+    n_xii      = l_poly[gn.RDNA_CHR_IDX]
+    chr_xii_types = typeid_arr[s_xii : s_xii + n_xii]
+    rdna_locals   = np.where(chr_xii_types == rdna_type)[0]
+    if len(rdna_locals) == 0:
+        rdna_first_local = rdna_last_local = -1
+        n_fill = 0
+    else:
+        rdna_first_local = int(rdna_locals[0])
+        rdna_last_local  = int(rdna_locals[-1])
+        n_fill           = rdna_last_local - rdna_first_local + 1
+
+    nuc_capacity = len(_nucleolus_sites(nuc_center, R_nuc, R))
+    if n_fill > nuc_capacity:
+        raise RuntimeError(
+            f"[build] Nucleolus has {nuc_capacity} lattice sites but rDNA "
+            f"segment needs {n_fill}. Increase nucleolus_volume_fraction or "
+            "decrease n_rdna_copies / bin_size."
+        )
+
     # ── Place chromosomes (longest first for easier SAW) ──────────────────
     starts    = np.concatenate([[0], np.cumsum(l_poly[:-1])]).astype(int)
     chr_order = sorted(range(gn.N_CHR), key=lambda c: -l_poly[c])
@@ -254,52 +479,64 @@ def set_chromosomes(protocol, npz_path=None):
         s       = int(starts[c])
         cen_g   = int(cen_ids[c])
         cen_loc = cen_g - s
-
-        # --- Centromere: random free site within rabl_cen_shell of SPB ---
-        # Random (not nearest) sampling spreads the 16 centromeres evenly
-        # over the ball, avoiding a 70%+ local density at the nearest point.
-        cen_pos, cen_key = _sample_in_ball(
-            spb_lat, protocol.rabl_cen_shell, occupied, R, rng
-        )
-        occupied.add(cen_key)
-        positions[cen_g] = cen_pos
-
-        # Random direction in the Y-Z plane to separate the two arms laterally.
-        # Using anti_spb (= +X) as the base ensures both arms grow away from the
-        # SPB regardless of centromere position (centromeres sit at r≈R near −X,
-        # so their "outward" direction ≈ −X would cancel anti_spb if used naively).
-        theta = float(rng.uniform(0, 2 * np.pi))
-        perp  = np.array([0.0, np.cos(theta), np.sin(theta)])
-
-        # Left arm:  +X + lateral+   (one half-space)
-        bias_left  = anti_spb + 0.6 * perp
-        bias_left  /= np.linalg.norm(bias_left)
-
-        # Right arm: +X + lateral−   (opposite half-space)
-        # Chr XII right arm: extra +X pushes rDNA toward the nucleolus side
-        rdna_boost  = 1.0 * anti_spb if c == gn.RDNA_CHR_IDX else 0.0
-        bias_right  = anti_spb - 0.6 * perp + rdna_boost
-        bias_right  /= np.linalg.norm(bias_right)
-
-        # --- Left arm: cen → tel 5' (positions stored in decreasing order) --
-        n_left = cen_loc
-        if n_left > 0:
-            arm = _grow_arm_safe(
-                cen_pos, n_left, occupied, R,
-                bias=bias_left, strength=1.5, rng=rng,
-            )
-            for k in range(1, n_left + 1):
-                positions[s + cen_loc - k] = arm[k]
-
-        # --- Right arm: cen → tel 3' (positions stored in increasing order) -
+        n_left  = cen_loc
         n_right = n - 1 - cen_loc
-        if n_right > 0:
-            arm = _grow_arm_safe(
-                cen_pos, n_right, occupied, R,
-                bias=bias_right, strength=1.5, rng=rng,
-            )
-            for k in range(1, n_right + 1):
-                positions[s + cen_loc + k] = arm[k]
+
+        # Try up to 32 (cen position, perp orientation) combinations before
+        # giving up. Each failed attempt rolls back any beads written for
+        # this chromosome and resamples cen + lateral axis.
+        for attempt in range(32):
+            snap_occupied = set(occupied)
+            try:
+                # --- Centromere: free site within rabl_cen_shell of SPB ----
+                cen_pos, cen_key = _sample_in_ball(
+                    spb_lat, protocol.rabl_cen_shell, occupied, R, rng,
+                    min_free_neighbors=2,
+                )
+                occupied.add(cen_key)
+                positions[cen_g] = cen_pos
+
+                # Lateral perp axis (Y-Z plane) to separate the two arms.
+                theta = float(rng.uniform(0, 2 * np.pi))
+                perp  = np.array([0.0, np.cos(theta), np.sin(theta)])
+                bias_left  = anti_spb + 0.6 * perp
+                bias_left  /= np.linalg.norm(bias_left)
+                bias_right = anti_spb - 0.6 * perp
+                bias_right /= np.linalg.norm(bias_right)
+
+                # --- Left arm ---
+                if n_left > 0:
+                    arm = _grow_arm_safe(
+                        cen_pos, n_left, occupied, R,
+                        bias=bias_left, strength=1.0, rng=rng,
+                        label=f"chr{c}_left",
+                    )
+                    for k in range(1, n_left + 1):
+                        positions[s + cen_loc - k] = arm[k]
+
+                # --- Right arm ---
+                if c == gn.RDNA_CHR_IDX:
+                    _place_chr_xii_right_arm(
+                        cen_pos, s, cen_loc, n,
+                        rdna_first_local, rdna_last_local, n_fill,
+                        nuc_center, R_nuc, occupied, R,
+                        positions, bias_right, anti_spb, rng,
+                    )
+                elif n_right > 0:
+                    arm = _grow_arm_safe(
+                        cen_pos, n_right, occupied, R,
+                        bias=bias_right, strength=1.0, rng=rng,
+                        label=f"chr{c}_right",
+                    )
+                    for k in range(1, n_right + 1):
+                        positions[s + cen_loc + k] = arm[k]
+                break  # success
+            except RuntimeError:
+                # Roll back any beads added during this failed attempt.
+                occupied.clear()
+                occupied.update(snap_occupied)
+                if attempt == 31:
+                    raise
 
     # ── Jitter: break lattice symmetry ────────────────────────────────────
     n_mobile = n_chrom

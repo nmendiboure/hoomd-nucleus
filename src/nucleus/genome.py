@@ -67,7 +67,7 @@ CEN_POS_BP = [
 # separate rDNA chain via the `n_rdna_copies` simulation parameter.
 # ---------------------------------------------------------------------------
 RDNA_CHR_IDX   = 11
-RDNA_UNIT_BP   = 9000      # one rDNA repeat unit (9 kb)
+RDNA_UNIT_BP   = 9000       # one rDNA repeat unit (9 kb)
 RDNA_START_BP  = 450000     # start of first rDNA unit (Petes 1979)
 RDNA_END_BP    = 490000     # reference cluster boundary
 RDNA_FULL_END_BP = 1078177  # full right arm treated as rDNA / nucleolus
@@ -103,7 +103,7 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
     end_bp   = start_bp + bin_size
 
     if chr_idx == RDNA_CHR_IDX:
-        if end_bp > RDNA_START_BP and start_bp < RDNA_FULL_END_BP:
+        if end_bp > RDNA_START_BP and start_bp < RDNA_END_BP:
             return "rdna"
 
     if start_bp <= CEN_POS_BP[chr_idx] < end_bp:
