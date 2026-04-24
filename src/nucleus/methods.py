@@ -44,23 +44,6 @@ def get_device(notice_level: int = 2):
         print("Running on CPU")
     return device
 
-
-def get_gsd_snapshot(snap):
-    """Convert a HOOMD snapshot to an assignable GSD frame."""
-    snap_gsd = gsd.hoomd.Frame()
-    for attr in snap_gsd.__dict__:
-        data_gsd = getattr(snap_gsd, attr)
-        if hasattr(snap, attr):
-            data = getattr(snap, attr)
-            if hasattr(data_gsd, "__dict__"):
-                for prop in data_gsd.__dict__:
-                    if hasattr(data, prop):
-                        setattr(data_gsd, prop, getattr(data, prop))
-                    elif hasattr(data, prop.lstrip("_")):
-                        setattr(data_gsd, prop, getattr(data, prop.lstrip("_")))
-    return snap_gsd
-
-
 # ---------------------------------------------------------------------------
 # Physical units
 # ---------------------------------------------------------------------------
