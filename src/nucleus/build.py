@@ -15,6 +15,8 @@ Algorithm
    c. Right arm (cen → tel 3'): same anti-SPB + outward component, but −perp
       so the two arms diverge into opposite half-spaces and do not block each other.
    d. For chr XII the rDNA arm has an extra +X bias → nucleolus on anti-SPB side.
+      Tandem rDNA copies (n_rdna_copies) are inserted directly into the chr XII
+      backbone at the rDNA locus, so the full array is one contiguous chain.
 
 4. Tiny Gaussian jitter (0.05 sigma) breaks cubic symmetry without violating
    FENE bond lengths (bond length stays ≈ 1.0, well below r0_fene = 1.5).
@@ -219,17 +221,15 @@ def set_chromosomes(protocol, npz_path=None):
     rng      = np.random.default_rng(protocol.seed)
 
     # ── Genome arrays ─────────────────────────────────────────────────────
+    # Extra rDNA tandem repeats are inserted directly into the chr XII chain
+    # (one contiguous backbone), so no separate floating chain is needed.
+    n_extra  = protocol.n_rdna_copies * gn.RDNA_UNIT_BP // bin_size
     typeid, chr_id, l_poly, cen_ids, telo_ids, rdna_ids = (
-        gn.build_chromatin_arrays(bin_size)
+        gn.build_chromatin_arrays(bin_size, n_extra_rdna=n_extra)
     )
     n_chrom = sum(l_poly)
-
-    # Extra rDNA beads: n_rdna_copies tandem repeat units of RDNA_UNIT_BP each.
-    # Placed as a separate chain (no covalent link to chr XII) near the anti-SPB
-    # pole; rdna–rdna attraction drives co-condensation with the chr XII rDNA arm.
-    n_extra  = protocol.n_rdna_copies * gn.RDNA_UNIT_BP // bin_size
-    spb_idx  = n_chrom + n_extra
-    n_total  = n_chrom + n_extra + 1
+    spb_idx = n_chrom
+    n_total = n_chrom + 1
 
     positions = np.zeros((n_total, 3))
     occupied  = set()
@@ -301,29 +301,8 @@ def set_chromosomes(protocol, npz_path=None):
             for k in range(1, n_right + 1):
                 positions[s + cen_loc + k] = arm[k]
 
-    # ── Extra rDNA chain (tandem repeat copies beyond reference genome) ───
-    if n_extra > 0:
-        # Seed within the nucleolus compartment so rdna–rdna attraction keeps
-        # them co-localised from the start, avoiding the long equilibration
-        # needed when they are seeded uniformly in the anti-SPB hemisphere.
-        nuc_center = protocol.nucleolus_center
-        R_nuc      = protocol.nucleolus_radius
-        start_pos, start_key = _sample_in_ball(
-            nuc_center, R_nuc, occupied, R, rng
-        )
-        occupied.add(start_key)
-        positions[n_chrom] = start_pos
-
-        if n_extra > 1:
-            arm = _grow_arm_safe(
-                start_pos, n_extra - 1, occupied, R,
-                bias=anti_spb, strength=1.5, rng=rng,
-            )
-            for k in range(1, n_extra):
-                positions[n_chrom + k] = arm[k]
-
     # ── Jitter: break lattice symmetry ────────────────────────────────────
-    n_mobile = n_chrom + n_extra
+    n_mobile = n_chrom
     jitter = rng.normal(0.0, 0.05, (n_mobile, 3))
     positions[:n_mobile] += jitter
 
@@ -336,17 +315,11 @@ def set_chromosomes(protocol, npz_path=None):
     )
 
     # ── Particle arrays ────────────────────────────────────────────────────
-    rdna_type_idx = gn.BEAD_TYPES.index("rdna")
-    extra_typeid  = np.full(n_extra, rdna_type_idx, dtype=np.uint32)
     ptypeid       = np.concatenate(
-        [typeid, extra_typeid, [gn.BEAD_TYPES.index("spb")]]
+        [typeid, [gn.BEAD_TYPES.index("spb")]]
     ).astype(np.uint32)
     mass          = np.ones(n_total) * protocol.lj_mass
     mass[spb_idx] = 1e4 * protocol.lj_mass
-
-    # Extend rdna_ids to include extra chain beads
-    extra_rdna_ids = np.arange(n_chrom, n_chrom + n_extra, dtype=np.int32)
-    rdna_ids       = np.concatenate([rdna_ids, extra_rdna_ids])
 
     # ── Bonds ─────────────────────────────────────────────────────────────
     bond_types = ["backbone", "cen_spb"]
@@ -356,9 +329,6 @@ def set_chromosomes(protocol, npz_path=None):
         s = int(starts[c])
         for i in range(l_poly[c] - 1):
             backbone_bonds.append([s + i, s + i + 1])
-    # Extra rDNA chain backbone bonds
-    for i in range(n_extra - 1):
-        backbone_bonds.append([n_chrom + i, n_chrom + i + 1])
     backbone_bonds = np.array(backbone_bonds, dtype=np.int32)
 
     cen_spb_bonds = np.array(
@@ -377,9 +347,6 @@ def set_chromosomes(protocol, npz_path=None):
         s = int(starts[c])
         for i in range(l_poly[c] - 2):
             angles_group.append([s + i, s + i + 1, s + i + 2])
-    # Extra rDNA chain angles
-    for i in range(n_extra - 2):
-        angles_group.append([n_chrom + i, n_chrom + i + 1, n_chrom + i + 2])
     angles_group  = np.array(angles_group, dtype=np.int32)
     angles_typeid = np.zeros(len(angles_group), dtype=np.uint32)
 
@@ -407,11 +374,11 @@ def set_chromosomes(protocol, npz_path=None):
     frame.pairs.group              = []
 
     # ── Summary ───────────────────────────────────────────────────────────
-    packing = (n_chrom + n_extra) / (4 / 3 * np.pi * R**3)
+    packing = n_chrom / (4 / 3 * np.pi * R**3)
     print()
     print(f"  {gn.N_CHR} chromosomes  |  bin_size = {bin_size} bp/bead")
-    print(f"  {n_chrom} chromatin beads  +  {n_extra} extra rDNA  +  1 SPB  =  {n_total} particles")
-    print(f"  rDNA copies: {protocol.n_rdna_copies}  ({n_extra} extra beads × {bin_size} bp/bead = {n_extra * bin_size // 1000} kb)")
+    print(f"  {n_chrom} chromatin beads (incl. {n_extra} inserted rDNA) + 1 SPB = {n_total} particles")
+    print(f"  rDNA copies: {protocol.n_rdna_copies}  ({n_extra} extra beads × {bin_size} bp/bead = {n_extra * bin_size // 1000} kb, fused into chr XII)")
     print(f"  {len(bonds_group)} bonds  |  {len(angles_group)} angles")
     print(f"  box = {box:.1f} sigma  |  R = {R:.1f} sigma")
     print(f"  telomeres: {len(telo_ids)}  |  rDNA beads total: {len(rdna_ids)}")

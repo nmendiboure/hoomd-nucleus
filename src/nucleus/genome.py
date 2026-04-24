@@ -112,18 +112,23 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
     return "dna"
 
 
-def build_chromatin_arrays(bin_size: int):
+def build_chromatin_arrays(bin_size: int, n_extra_rdna: int = 0):
     """
     Build ordered arrays describing all chromatin beads.
+
+    The reference genome collapses the rDNA tandem array to a single copy on
+    chr XII.  `n_extra_rdna` additional rDNA beads are inserted in-line into
+    the chr XII chain at the start of the reference rDNA cluster, so the full
+    tandem array is one contiguous backbone (no separate floating chain).
 
     Returns
     -------
     typeid   : ndarray (N,)   int, index into BEAD_TYPES
     chr_id   : ndarray (N,)   int, chromosome index for each bead
-    l_poly   : list[int]      beads per chromosome
+    l_poly   : list[int]      beads per chromosome (chr XII includes extras)
     cen_ids  : ndarray (16,)  global index of each centromere bead
     telo_ids : ndarray (32,)  global index of telomere beads (5' then 3' per chr)
-    rdna_ids : ndarray        global indices of all rdna beads (chr XII)
+    rdna_ids : ndarray        global indices of all rdna beads
     """
     type_map = {t: i for i, t in enumerate(BEAD_TYPES)}
 
@@ -134,10 +139,13 @@ def build_chromatin_arrays(bin_size: int):
     telo_ids = np.zeros(2 * N_CHR, dtype=np.int32)
     rdna_ids = []
 
+    rdna_insert_local = max(1, RDNA_START_BP // bin_size)
+
     g = 0
     for c in range(N_CHR):
         n = chr_n_beads(c, bin_size)
-        l_poly.append(n)
+        n_extra_here = n_extra_rdna if c == RDNA_CHR_IDX else 0
+        l_poly.append(n + n_extra_here)
         for i in range(n):
             btype = bead_type_of(c, i, n, bin_size)
             typeid.append(type_map[btype])
@@ -149,6 +157,13 @@ def build_chromatin_arrays(bin_size: int):
             elif btype == "rdna":
                 rdna_ids.append(g)
             g += 1
+
+            if n_extra_here and i == rdna_insert_local:
+                for _ in range(n_extra_here):
+                    typeid.append(type_map["rdna"])
+                    chr_id.append(c)
+                    rdna_ids.append(g)
+                    g += 1
 
     return (
         np.array(typeid, dtype=np.int32),
