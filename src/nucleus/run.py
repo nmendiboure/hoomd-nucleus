@@ -105,15 +105,10 @@ def run(config_path: str, outdir: str = None):
         )
         slj.r_cut[(non_rdna, "rdna")] = ptc.r_cut_dna_rdna
 
-    # Optional soft nucleolar field on rDNA beads. Disabled by default
-    # (nucleolar_field_k = 0). The pre-defined ellipsoid initialisation +
-    # rdna-rdna attraction is normally sufficient. To enable, implement a
-    # custom external force here that penalises rDNA beads with q > 1.
-    if ptc.nucleolar_field_k > 0.0:
-        print(
-            f"  [run] WARNING: nucleolar_field_k = {ptc.nucleolar_field_k} > 0 "
-            "but the soft field is not yet implemented; ignored."
-        )
+    # Note: extra (non-genomic) rDNA filler beads share the "rdna" type and
+    # therefore inherit (rdna, rdna) strong attraction and (rdna, *) cross
+    # interactions automatically. No separate type is needed; Hi-C exclusion
+    # of these extra beads is purely positional (idx ≥ n_chrom).
 
     # --- Nuclear envelope wall: WCA (disabled for SPB) --------------------
     walls    = [hoomd.wall.Sphere(radius=ptc.nucleus_radius, inside=True, open=False)]
@@ -123,10 +118,29 @@ def run(config_path: str, outdir: str = None):
 
     # FIRE and production share the same force set. The nucleolus is
     # pre-formed at initialisation (chr XII rDNA snake-filled in the
-    # ellipsoidal region, see build.py); rdna-rdna attraction maintains
-    # compaction and weak dna-rdna attraction allows surface contacts.
-    # No hard wall around the nucleolus.
+    # ellipsoidal region + nuc_scaffold filler, see build.py); strong
+    # cross-attraction maintains it as a single attractive phase, weak
+    # dna-rdna attraction allows surface contacts, and an optional soft
+    # field anchors the phase to the target ellipsoidal shape.
     fire_forces = [fene_bonds, harmonic_bonds, harmonic_angles, slj, slj_wall]
+
+    # --- Optional soft nucleolar field on ALL rDNA beads -------------------
+    # Acts on chain rDNA + extra rDNA filler (same typeid). U = (k/2)(q-1)^2
+    # outside the ellipsoid, zero inside. Anchors the nucleolar phase to the
+    # target geometry against isotropic LJ relaxation.
+    if ptc.nucleolar_field_k > 0.0:
+        nuc_field = custom.NucleolarField(
+            k              = ptc.nucleolar_field_k,
+            center         = ptc.nucleolus_center,
+            axes           = (ptc.nucleolus_a, ptc.nucleolus_b, ptc.nucleolus_c),
+            target_typeids = (gn.BEAD_TYPES.index("rdna"),),
+        )
+        fire_forces.append(nuc_field)
+        print(
+            f"  [run] nucleolar field active: k={ptc.nucleolar_field_k}, "
+            f"axes=({ptc.nucleolus_a},{ptc.nucleolus_b},{ptc.nucleolus_c})"
+        )
+
     run_forces  = fire_forces
 
     # --- Thermodynamic observables -----------------------------------------

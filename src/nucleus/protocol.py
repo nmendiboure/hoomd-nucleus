@@ -25,6 +25,7 @@ class Protocol:
         self.nucleolus_b               = 0.0
         self.nucleolus_c               = 0.0
         self.nucleolus_pack_margin     = 1.3
+        self.n_rdna_extra              = 0
 
         # Bonded interactions
         self.k_fene     = 0.0
@@ -111,7 +112,7 @@ class Protocol:
             f"{self.spb_wall_fraction}{self.rabl_cen_shell}"
             f"{self.nucleolus_center_fraction}"
             f"{self.nucleolus_a}{self.nucleolus_b}{self.nucleolus_c}"
-            f"{self.nucleolus_pack_margin}"
+            f"{self.nucleolus_pack_margin}{self.n_rdna_extra}"
             f"{self.k_fene}{self.r0_fene}"
             f"{self.k_cen_spb}{self.r0_cen_spb}"
             f"{self.k_angle}{self.r0_angle}"

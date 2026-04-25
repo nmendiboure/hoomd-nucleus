@@ -418,9 +418,14 @@ def set_chromosomes(protocol, npz_path=None):
     typeid, chr_id, l_poly, cen_ids, telo_ids, rdna_ids = (
         gn.build_chromatin_arrays(bin_size)
     )
-    n_chrom  = sum(l_poly)
-    spb_idx  = n_chrom
-    n_total  = n_chrom + 1
+    n_chrom       = sum(l_poly)
+    n_rdna_extra  = int(getattr(protocol, "n_rdna_extra", 0))
+    if n_rdna_extra < 0:
+        raise RuntimeError(
+            f"[build] n_rdna_extra must be ≥ 0, got {n_rdna_extra}"
+        )
+    spb_idx = n_chrom + n_rdna_extra
+    n_total = spb_idx + 1
 
     positions = np.zeros((n_total, 3))
     occupied  = set()
@@ -472,12 +477,14 @@ def set_chromosomes(protocol, npz_path=None):
     # ── Pre-flight strict checks ──────────────────────────────────────────
     margin           = protocol.nucleolus_pack_margin
     n_chrom_non_rdna = n_chrom - n_rdna_chain
-    if len(s_nuc) < margin * n_rdna_chain:
+    n_inside         = n_rdna_chain + n_rdna_extra
+    if len(s_nuc) < margin * n_inside:
         raise RuntimeError(
             f"[build] nucleolar region too small: |S_nuc| = {len(s_nuc)} "
-            f"sites for {n_rdna_chain} rDNA beads (need ≥ "
-            f"{int(np.ceil(margin * n_rdna_chain))} with margin {margin}). "
-            "Increase nucleus_radius or nucleolus_a/b/c."
+            f"sites for {n_rdna_chain} rDNA chain + {n_rdna_extra} rDNA extra "
+            f"= {n_inside} beads (need ≥ {int(np.ceil(margin * n_inside))} "
+            f"with margin {margin}). Increase nucleus_radius, nucleolus_a/b/c, "
+            "or reduce n_rdna_extra."
         )
     if len(s_out) < margin * n_chrom_non_rdna:
         raise RuntimeError(
@@ -524,6 +531,31 @@ def set_chromosomes(protocol, npz_path=None):
     bridge_endpoint_key = cand[0][1]
     bridge_endpoint     = np.array(bridge_endpoint_key, dtype=float)
     occupied.add(bridge_endpoint_key)
+
+    # ── Extra rDNA beads: random fill of remaining S_nuc sites ────────────
+    # Non-genomic rDNA copies representing the ~150 tandem repeats not
+    # encoded in the linear chr XII chain. Same bead type as chain rDNA
+    # (BEAD_TYPES.index("rdna")) → identical interactions and field. Stored
+    # at indices [n_chrom, n_chrom + n_rdna_extra), excluded from Hi-C by
+    # index range (chr_id mapping covers only [0, n_chrom)).
+    rdna_extra_keys = []
+    if n_rdna_extra > 0:
+        free_in_s_nuc = list(s_nuc - occupied)
+        if len(free_in_s_nuc) < n_rdna_extra:
+            raise RuntimeError(
+                f"[build] extra rDNA fill: only {len(free_in_s_nuc)} free "
+                f"sites left in S_nuc for {n_rdna_extra} extra rDNA beads "
+                "(rDNA snake + bridge endpoint already consumed some). "
+                "Reduce n_rdna_extra or enlarge nucleolus_a/b/c."
+            )
+        free_in_s_nuc.sort()
+        idx_perm = rng.permutation(len(free_in_s_nuc))
+        for i in idx_perm[:n_rdna_extra]:
+            key = free_in_s_nuc[i]
+            rdna_extra_keys.append(key)
+            occupied.add(key)
+        for k, key in enumerate(rdna_extra_keys):
+            positions[n_chrom + k] = np.array(key, dtype=float)
 
     # ── Place chromosomes (longest first for easier SAW) ──────────────────
     starts    = np.concatenate([[0], np.cumsum(l_poly[:-1])]).astype(int)
@@ -640,12 +672,12 @@ def set_chromosomes(protocol, npz_path=None):
                 if attempt == 31:
                     raise
 
-    # ── Jitter: break lattice symmetry ────────────────────────────────────
-    n_mobile = n_chrom
+    # ── Jitter: break lattice symmetry (chromatin + extra rDNA) ───────────
+    n_mobile = n_chrom + n_rdna_extra
     jitter   = rng.normal(0.0, 0.05, (n_mobile, 3))
     positions[:n_mobile] += jitter
 
-    # Clamp chromatin beads well inside the spherical wall
+    # Clamp mobile beads well inside the spherical wall
     clip = R - 1.2
     r    = np.linalg.norm(positions[:n_mobile], axis=1, keepdims=True)
     outside = r > clip
@@ -654,9 +686,13 @@ def set_chromosomes(protocol, npz_path=None):
     )
 
     # ── Particle arrays ────────────────────────────────────────────────────
-    ptypeid       = np.concatenate(
-        [typeid, [gn.BEAD_TYPES.index("spb")]]
-    ).astype(np.uint32)
+    rdna_typeid   = gn.BEAD_TYPES.index("rdna")
+    spb_typeid    = gn.BEAD_TYPES.index("spb")
+    ptypeid       = np.concatenate([
+        typeid,
+        np.full(n_rdna_extra, rdna_typeid, dtype=np.int32),
+        [spb_typeid],
+    ]).astype(np.uint32)
     mass          = np.ones(n_total) * protocol.lj_mass
     mass[spb_idx] = 1e4 * protocol.lj_mass
 
@@ -713,26 +749,32 @@ def set_chromosomes(protocol, npz_path=None):
     frame.pairs.group              = []
 
     # ── Diagnostics ───────────────────────────────────────────────────────
-    packing       = n_chrom / (4 / 3 * np.pi * R ** 3)
-    nuc_packing   = n_rdna_chain / max(1, len(s_nuc))
-    nuc_volume    = (4 / 3) * np.pi * nuc_axes[0] * nuc_axes[1] * nuc_axes[2]
+    V_nuc_target  = (4 / 3) * np.pi * nuc_axes[0] * nuc_axes[1] * nuc_axes[2]
+    V_nuclear     = (4 / 3) * np.pi * R ** 3
+    packing       = (n_chrom + n_rdna_extra) / V_nuclear
+    nuc_packing   = (n_rdna_chain + n_rdna_extra) / max(1, len(s_nuc))
     rdna_pos_arr  = positions[rdna_ids]
     rdna_centroid = rdna_pos_arr.mean(axis=0)
     rdna_rg       = float(np.sqrt(((rdna_pos_arr - rdna_centroid) ** 2).sum(axis=1).mean()))
     print()
     print(f"  {gn.N_CHR} chromosomes  |  bin_size = {bin_size} bp/bead")
-    print(f"  {n_chrom} chromatin beads + 1 SPB = {n_total} particles")
-    print(f"  rDNA region: {n_rdna_chain} beads on chr XII (snake-filled)")
+    print(f"  {n_chrom} chromatin + {n_rdna_extra} extra rDNA + 1 SPB = "
+          f"{n_total} particles")
+    print(f"  rDNA: {n_rdna_chain} chain (chr XII, in Hi-C) + "
+          f"{n_rdna_extra} extra (filler, NOT in Hi-C)")
     print(f"  nucleolus: center=({nuc_center[0]:.2f},0,0) "
           f"axes=({nuc_axes[0]},{nuc_axes[1]},{nuc_axes[2]}) "
-          f"V_ellipsoid≈{nuc_volume:.1f} sigma^3")
-    print(f"  |S_nuc| = {len(s_nuc)}  |S_out| = {len(s_out)} "
-          f"  packing(rdna/S_nuc) = {nuc_packing:.3f}")
-    print(f"  rDNA r_g = {rdna_rg:.2f}  centroid_x = {rdna_centroid[0]:.2f}")
+          f"V_ellipsoid≈{V_nuc_target:.1f} sigma^3 "
+          f"(target {V_nuc_target / V_nuclear * 100:.1f}% of nucleus)")
+    print(f"  |S_nuc| = {len(s_nuc)} "
+          f"({len(s_nuc) / V_nuclear * 100:.1f}% of nucleus, after clipping)")
+    print(f"  |S_out| = {len(s_out)} "
+          f"  packing(all rDNA / S_nuc) = {nuc_packing:.3f}")
+    print(f"  rDNA chain r_g = {rdna_rg:.2f}  "
+          f"centroid_x = {rdna_centroid[0]:.2f}")
     print(f"  {len(bonds_group)} bonds  |  {len(angles_group)} angles")
     print(f"  box = {box:.1f} sigma  |  R = {R:.1f} sigma")
-    print(f"  telomeres: {len(telo_ids)}  |  rDNA beads total: {len(rdna_ids)}")
-    print(f"  lattice packing fraction = {packing:.3f}")
+    print(f"  telomeres: {len(telo_ids)}  |  global lattice packing = {packing:.3f}")
     print()
 
     if npz_path:
@@ -745,6 +787,8 @@ def set_chromosomes(protocol, npz_path=None):
             telo_ids         = telo_ids,
             rdna_ids         = rdna_ids,
             spb_idx          = np.int32(spb_idx),
+            n_chrom          = np.int32(n_chrom),
+            n_rdna_extra     = np.int32(n_rdna_extra),
             bonds_group      = bonds_group,
             bonds_typeid     = bonds_typeid,
             bonds_types      = np.array(bond_types),
