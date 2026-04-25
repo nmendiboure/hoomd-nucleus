@@ -1,4 +1,3 @@
-import math
 import os
 import time
 
@@ -27,7 +26,6 @@ def run(config_path: str, outdir: str = None):
     lattice_init_path = os.path.join(out, "lattice_init.gsd")
     calib_traj_path   = os.path.join(out, "calibration.gsd")
     traj_gsd_path     = os.path.join(out, "trajectory.gsd")
-    traj_h5_path      = os.path.join(out, "trajectory.h5")
 
     new_barcode = md.check_barcode(barcode, data, config_path)
     do_fire     = new_barcode or ptc.force_fire
@@ -159,7 +157,7 @@ def run(config_path: str, outdir: str = None):
         gsd_fire_writer = hoomd.write.GSD(
             filename=calib_traj_path,
             trigger=hoomd.trigger.Periodic(ptc.fire_dump_period),
-            dynamic=["property", "momentum", "topology", "attribute"],
+            dynamic=["property"],
             filter=group_all,
             mode="xb",
         )

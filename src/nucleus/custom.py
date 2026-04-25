@@ -1,6 +1,4 @@
-import hoomd
 import hoomd.md
-import h5py
 import numpy as np
 from tqdm import tqdm
 
