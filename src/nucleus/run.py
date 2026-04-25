@@ -203,24 +203,6 @@ def run(config_path: str, outdir: str = None):
     )
     simulation.operations.writers.append(gsd_writer)
 
-    h5_action = custom.HDF5Writer(
-        hdf5_path  = traj_h5_path,
-        mode       = "w",
-        properties = [("particles", "position")],
-    )
-    h5_action.add_force(
-        bond_fene       = fene_bonds,
-        bond_harmonic   = harmonic_bonds,
-        angle_harmonic  = harmonic_angles,
-        pair_lj         = slj,
-        wall_lj         = slj_wall,
-    )
-    h5_writer = hoomd.write.CustomWriter(
-        action  = h5_action,
-        trigger = hoomd.trigger.Periodic(ptc.run_dump_period),
-    )
-    simulation.operations.writers.append(h5_writer)
-
     tau   = md.get_tau(ptc.bead_length, ptc.bead_mass, ptc.temp,
                        ptc.lj_sigma, ptc.lj_mass, ptc.lj_kt)
     t_sim = md.get_total_simu_time(tau, ptc.dt_langevin, ptc.n_run_steps)

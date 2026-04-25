@@ -59,7 +59,7 @@ r0_angle:      180             # degrees; converted to radians in Protocol
 # volume. Lower it further to fill more aggressively, raise it for a denser
 # but smaller compartment. The genomic chain rDNA stays embedded in the
 # extra-rDNA bath via cross-attraction, even at low epsilon.
-epsilon_rdna:  1.0             # 1.0 = swollen
+epsilon_rdna:  1.0             #  1.0 = swollen
 r_cut_rdna:    2.5             # > 2^(1/6) to include the LJ minimum
 
 # ─── Weak dna ↔ rdna cross-attraction ────────────────────────────────────────
@@ -92,4 +92,4 @@ fire_dump_period: 200
 # ─── Production run (Langevin) ────────────────────────────────────────────────
 dt_langevin:     0.005
 n_run_steps:     100000
-run_dump_period: 500
+run_dump_period: 1000          # 1 frame per 1000 steps = 100 frames / run
