@@ -16,9 +16,15 @@ class Protocol:
         self.nucleus_radius    = 0.0
         self.spb_wall_fraction = 0.0
         self.rabl_cen_shell    = 0.0
-        self.rdna_anchor_fraction = 0.66  # chr XII right-arm bias target (anti-SPB pole)
         self.blender           = False
         self.notice_level      = 2
+
+        # Nucleolar region (ellipsoid centred on anti-SPB pole)
+        self.nucleolus_center_fraction = 0.0
+        self.nucleolus_a               = 0.0
+        self.nucleolus_b               = 0.0
+        self.nucleolus_c               = 0.0
+        self.nucleolus_pack_margin     = 1.3
 
         # Bonded interactions
         self.k_fene     = 0.0
@@ -38,6 +44,11 @@ class Protocol:
         # rDNA self-attraction (drives nucleolar self-organization)
         self.epsilon_rdna = 0.0
         self.r_cut_rdna   = 0.0
+
+        # Weak dna ↔ rdna cross-attraction + optional soft nucleolar field
+        self.epsilon_dna_rdna  = 0.0
+        self.r_cut_dna_rdna    = 0.0
+        self.nucleolar_field_k = 0.0
 
         # Physical parameters
         self.temp        = 0.0
@@ -70,6 +81,9 @@ class Protocol:
         self.spb_position = np.array(
             [-self.spb_wall_fraction * self.nucleus_radius, 0.0, 0.0]
         )
+        self.nucleolus_center = np.array(
+            [self.nucleolus_center_fraction * self.nucleus_radius, 0.0, 0.0]
+        )
 
     @property
     def uid(self):
@@ -95,13 +109,17 @@ class Protocol:
         params = (
             f"{self.seed}{self.bin_size}{self.nucleus_radius}"
             f"{self.spb_wall_fraction}{self.rabl_cen_shell}"
-            f"{self.rdna_anchor_fraction}"
+            f"{self.nucleolus_center_fraction}"
+            f"{self.nucleolus_a}{self.nucleolus_b}{self.nucleolus_c}"
+            f"{self.nucleolus_pack_margin}"
             f"{self.k_fene}{self.r0_fene}"
             f"{self.k_cen_spb}{self.r0_cen_spb}"
             f"{self.k_angle}{self.r0_angle}"
             f"{self.lj_epsilon}{self.lj_sigma}{self.lj_mass}"
             f"{self.lj_r_cut}{self.lj_kt}"
             f"{self.epsilon_rdna}{self.r_cut_rdna}"
+            f"{self.epsilon_dna_rdna}{self.r_cut_dna_rdna}"
+            f"{self.nucleolar_field_k}"
             f"{self.temp}{self.bead_length}{self.bead_mass}"
             f"{self.dt_fire}{self.n_fire_blocks}{self.n_fire_steps}"
             f"{self.dt_langevin}{self.n_run_steps}"

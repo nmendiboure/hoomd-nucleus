@@ -96,15 +96,36 @@ def run(config_path: str, outdir: str = None):
     slj.params[("rdna", "rdna")] = dict(epsilon=ptc.epsilon_rdna, sigma=sigma)
     slj.r_cut[("rdna", "rdna")]  = ptc.r_cut_rdna
 
+    # Weak dna ↔ rdna cross-attraction: surface contacts only.
+    # Applied uniformly to dna/cen/telo paired with rdna so the chromatin
+    # types remain interchangeable for non-rDNA chromatin behaviour.
+    for non_rdna in ("dna", "cen", "telo"):
+        slj.params[(non_rdna, "rdna")] = dict(
+            epsilon=ptc.epsilon_dna_rdna, sigma=sigma
+        )
+        slj.r_cut[(non_rdna, "rdna")] = ptc.r_cut_dna_rdna
+
+    # Optional soft nucleolar field on rDNA beads. Disabled by default
+    # (nucleolar_field_k = 0). The pre-defined ellipsoid initialisation +
+    # rdna-rdna attraction is normally sufficient. To enable, implement a
+    # custom external force here that penalises rDNA beads with q > 1.
+    if ptc.nucleolar_field_k > 0.0:
+        print(
+            f"  [run] WARNING: nucleolar_field_k = {ptc.nucleolar_field_k} > 0 "
+            "but the soft field is not yet implemented; ignored."
+        )
+
     # --- Nuclear envelope wall: WCA (disabled for SPB) --------------------
     walls    = [hoomd.wall.Sphere(radius=ptc.nucleus_radius, inside=True, open=False)]
     slj_wall = hoomd.md.external.wall.ForceShiftedLJ(walls=walls)
     slj_wall.params.default = dict(epsilon=eps, sigma=sigma, r_cut=r_wca)
     slj_wall.params["spb"]  = dict(epsilon=0.0,  sigma=sigma, r_cut=0.0)
 
-    # FIRE and production share the same force set. The nucleolus emerges
-    # from rdna-rdna attraction (epsilon_rdna) plus the directional initial
-    # placement (rdna_anchor_fraction in build); no explicit confinement.
+    # FIRE and production share the same force set. The nucleolus is
+    # pre-formed at initialisation (chr XII rDNA snake-filled in the
+    # ellipsoidal region, see build.py); rdna-rdna attraction maintains
+    # compaction and weak dna-rdna attraction allows surface contacts.
+    # No hard wall around the nucleolus.
     fire_forces = [fene_bonds, harmonic_bonds, harmonic_angles, slj, slj_wall]
     run_forces  = fire_forces
 

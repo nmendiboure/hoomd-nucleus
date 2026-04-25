@@ -1,12 +1,26 @@
 # ─── Geometry / genome ────────────────────────────────────────────────────────
 seed:                  42
 bin_size:              5000   # genomic resolution (bp / bead)
-nucleus_radius:        20.0   # nuclear radius (sigma; 1 sigma ≈ 50 nm → R ≈ 1 µm)
+nucleus_radius:        14.0   # nuclear radius (sigma; 1 sigma ≈ 50 nm → R ≈ 1 µm)
 spb_wall_fraction:     0.95   # SPB position along −X axis, as fraction of R
 rabl_cen_shell:        5.0    # centromeres seeded within this ball around SPB
-rdna_anchor_fraction:  0.66   # chr XII right-arm bias target on +X axis (anti-SPB pole)
 blender:               true   # generate OBJ sphere mesh for Blender / OVITO
 notice_level:          2
+
+# ─── Nucleolar region (anti-SPB ellipsoid) ────────────────────────────────────
+# Geometric region used to (a) place chr XII rDNA at init via deterministic
+# snake fill, (b) keep other chromosomes out, (c) optionally apply a soft
+# restoring field on rDNA beads. NOT a hard wall — soft target, clipped by
+# the spherical envelope (lattice sites must satisfy |p| < R - 1 too).
+# Membership: q(p) = ((x-x0)/a)^2 + ((y-y0)/b)^2 + ((z-z0)/c)^2  with q < 1.
+nucleolus_center_fraction: 0.55   # x0 = frac * R, y0 = z0 = 0
+nucleolus_a:               8.0    # half-axis along X (anti-SPB)
+nucleolus_b:               8.0    # half-axis along Y
+nucleolus_c:               8.0    # half-axis along Z
+
+# Pre-flight margin: S_nuc must fit ≥ margin × n_rdna_beads sites,
+# S_out must fit ≥ margin × n_non_rdna_beads sites, else the build aborts.
+nucleolus_pack_margin: 1.3
 
 # ─── WCA repulsion (purely repulsive LJ, r_cut = 2^(1/6) sigma) ───────────────
 lj_epsilon:  1.0
@@ -27,13 +41,25 @@ r0_cen_spb:   1.0
 k_angle:         2.0
 r0_angle:      180             # degrees; converted to radians in Protocol
 
-# ─── rDNA self-attraction (drives nucleolar self-organization) ───────────────
-# Strong rdna-rdna attraction makes the chr XII rDNA region self-condense into
-# a compact nucleolar body at the anti-SPB pole (anchored by the initial
-# placement bias, see rdna_anchor_fraction). No explicit confinement force —
-# the nucleolus emerges from physics like in cpolymer (Wong et al. 2012).
+# ─── rDNA self-attraction (compaction of the rDNA chain) ─────────────────────
+# Strong rdna-rdna attractive well keeps the rDNA region compact inside the
+# pre-defined nucleolar ellipsoid (rDNA is placed there at initialisation by
+# a deterministic snake fill, see build.py).
 epsilon_rdna:  3.0             # > lj_epsilon → attractive LJ well
 r_cut_rdna:    2.5             # > 2^(1/6) to include the LJ minimum
+
+# ─── Weak dna ↔ rdna cross-attraction ────────────────────────────────────────
+# Allows light contact between non-rDNA chromatin (dna/cen/telo) and the
+# nucleolar surface, without pulling the whole genome inside. Short cutoff
+# → only surface contacts get the well, no long-range pull.
+epsilon_dna_rdna: 0.5
+r_cut_dna_rdna:   1.6
+
+# ─── Optional soft restoring field on rDNA beads ─────────────────────────────
+# k = 0 → field disabled (default; rely on snake-fill init + rdna-rdna attr).
+# k > 0 → harmonic outside the ellipsoid (penalises only beads with q > 1).
+# Enable only if production drifts significantly from the target region.
+nucleolar_field_k: 0.0
 
 # ─── Physical parameters ──────────────────────────────────────────────────────
 temp:        300
