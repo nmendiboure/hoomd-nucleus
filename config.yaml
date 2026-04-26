@@ -7,8 +7,12 @@
 #   - chr XII rDNA inside a clipped anti-SPB nucleolar compartment
 #   - non-genomic nucleolar scaffold beads excluded from Hi-C
 #   - no SMC loops in V1; add later only if the baseline Hi-C lacks cis compaction
+#
+# Sections marked [tunable] expose the ~15 knobs that actually shape the model.
+# Sections marked [reduced units] / [metadata] are kept fixed unless you are
+# changing the LJ unit system or reporting physical times.
 
-# ─── Geometry / genome ────────────────────────────────────────────────────────
+# ─── Geometry / genome ─────────────────────────────────────── [tunable] ────
 seed:                  42
 bin_size:              5000      # 5 kb / genomic bead
 nucleus_radius:        20.0      # sigma; with bead_length=50 nm → R≈1 µm
@@ -17,21 +21,22 @@ rabl_cen_shell:        5.0       # centromere initial sites sampled near SPB
 blender:               true
 notice_level:          2
 
-# ─── Nucleolus geometry ───────────────────────────────────────────────────────
+# ─── Nucleolus geometry ────────────────────────────────────── [tunable] ────
 nucleolus_auto_axes:        true
-nucleolus_target_fraction:  0.30
+nucleolus_target_fraction:  0.30   # discrete volume fraction of S_nuc / nucleus
 nucleolus_center_fraction:  0.55
 nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
+# Manual axes: only used when nucleolus_auto_axes=false.
 nucleolus_a:                14.0
 nucleolus_b:                14.0
 nucleolus_c:                14.0
 nucleolus_pack_margin:      1.15
 
-# ─── Non-genomic nucleolar scaffold ───────────────────────────────────────────
+# ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
 nucleolar_scaffold_count:      auto
 nucleolar_scaffold_occupancy:  0.15
 
-# ─── Initialisation controls ──────────────────────────────────────────────────
+# ─── Initialisation controls ─────────────────────────── [rarely changed] ───
 init_jitter:          0.04
 saw_bias_strength:    1.0
 saw_bridge_strength:  2.0
@@ -39,14 +44,15 @@ saw_attempts:         96
 rabl_anti_spb_bias:   1.0
 rabl_lateral_bias:    0.6
 
-# ─── WCA repulsion / reduced units ────────────────────────────────────────────
+# ─── WCA repulsion ─────────────────────────────────── [reduced units] ─────
+# Standard WCA: epsilon=sigma=mass=1, r_cut=2^(1/6) sigma. Do not change.
 lj_epsilon:  1.0
 lj_sigma:    1.0
 lj_mass:     1.0
 lj_r_cut:    1.122462048309373
 lj_kt:       1.0
 
-# ─── Backbone and landmarks ───────────────────────────────────────────────────
+# ─── Backbone and landmarks ────────────────────────────────── [tunable] ────
 k_fene:       30.0
 r0_fene:       1.5
 k_cen_spb:    40.0
@@ -54,51 +60,55 @@ r0_cen_spb:    1.0
 k_angle:       2.0
 r0_angle:    180.0
 
-# ─── Nucleolar phase interactions ─────────────────────────────────────────────
+# ─── Nucleolar phase interactions ──────────────────────────── [tunable] ────
 epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
 epsilon_chromatin_nucleolus:   0.35
 r_cut_chromatin_nucleolus:     1.6
 nucleolar_field_k:             20.0
 
-# ─── Telomere peripheral tendency ─────────────────────────────────────────────
+# ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25
 telomere_target_radius_fraction:    0.88
 
-# ─── Physical metadata ────────────────────────────────────────────────────────
+# ─── Physical metadata ─────────────────────────────────────── [metadata] ───
+# Used only for human-readable reporting. seconds_per_tau=0 disables it until
+# you have calibrated reduced time against an experimental locus MSD.
 temp:             300
 bead_length:      5.0e-8
 bead_mass:        5.0e-9
 langevin_gamma:   1.0
 seconds_per_tau:  0.0
 
-# ─── FIRE calibration ─────────────────────────────────────────────────────────
+# ─── FIRE calibration ──────────────────────────────────────── [tunable] ────
+# 15-20 blocks per stage is enough at fire_tol=1e-2; FIRE usually converges
+# well before the cap. Increase only if E_pot/N is still drifting.
 dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
 fire_max_displacement: 0.05
-n_fire_core_blocks:    80
-n_fire_full_blocks:    40
+n_fire_core_blocks:    20
+n_fire_full_blocks:    15
 n_fire_steps:          1000
 fire_dump_period:      2000
 
-# ─── Production run ───────────────────────────────────────────────────────────
+# ─── Production run ────────────────────────────────────────── [tunable] ────
 dt_langevin:           0.005
 n_run_steps:           100000
-run_dump_period:       1000
-production_replicates: 10
+run_dump_period:       200
+production_replicates: 25
 production_seed_offset: 1
 production_seed_stride: 1
 production_overwrite:  true
 
-# ─── Synthetic Hi-C map ───────────────────────────────────────────────────────
-# The Hi-C command now aggregates all trajectory_*.gsd files inside the barcode
-# directory. Only genomic chromatin beads are included; nuc_scaffold and SPB
-# are excluded using n_chrom from configuration.npz.
+# ─── Synthetic Hi-C map ────────────────────────────────────── [tunable] ────
+# Truncated gaussian kernel: K(d) = exp(-d^2 / (2 sigma_g^2)) for d <= r_cut.
+# r_cut ~ 2.5-3.0 sigma works well for sparse yeast contact statistics.
+# ignore_neighbors=1 removes the trivial backbone diagonal. Do not raise it
+# unless you specifically want to suppress short-range structure.
 hic_enable: true
-hic_contact_model: binary        # binary or gaussian
-hic_contact_radius: 2.0          # sigma units
-hic_gaussian_sigma: 1.0          # used only when hic_contact_model=gaussian
+hic_contact_radius: 2.5          # sigma units (truncation distance)
+hic_gaussian_sigma: 1.0          # gaussian width in sigma units
 hic_frame_start: 0
 hic_frame_stop: null
 hic_frame_stride: 1

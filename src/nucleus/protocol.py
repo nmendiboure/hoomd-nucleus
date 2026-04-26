@@ -82,13 +82,14 @@ class Protocol:
         self.seconds_per_tau = 0.0
         self.langevin_gamma = 1.0
 
-        # FIRE calibration
+        # FIRE calibration. With fire_tol=1e-2, 15-20 blocks per stage is
+        # usually enough — convergence happens well before the cap.
         self.dt_fire = 0.0005
         self.force_fire = True
         self.fire_tol = 1.0e-2
         self.fire_max_displacement = 0.05
-        self.n_fire_core_blocks = 80
-        self.n_fire_full_blocks = 40
+        self.n_fire_core_blocks = 20
+        self.n_fire_full_blocks = 15
         self.n_fire_steps = 1000
         self.fire_dump_period = 200
 
@@ -105,10 +106,12 @@ class Protocol:
         self.production_seed_stride = 1
         self.production_overwrite = True
 
-        # Synthetic Hi-C post-processing
+        # Synthetic Hi-C post-processing (gaussian kernel, truncated at
+        # hic_contact_radius). Yeast Hi-C is sparse, especially away from
+        # chr XII; a soft gaussian with r_cut ~2.5-3.0 sigma gives smoother
+        # maps than a binary cutoff without changing the underlying physics.
         self.hic_enable = True
-        self.hic_contact_model = "binary"
-        self.hic_contact_radius = 2.0
+        self.hic_contact_radius = 2.5
         self.hic_gaussian_sigma = 1.0
         self.hic_frame_start = 0
         self.hic_frame_stop = None
@@ -258,8 +261,6 @@ class Protocol:
             raise ValueError("hic_gaussian_sigma must be > 0")
         if int(self.hic_ignore_neighbors) < 0:
             raise ValueError("hic_ignore_neighbors must be >= 0")
-        if str(self.hic_contact_model).lower() not in {"binary", "gaussian"}:
-            raise ValueError("hic_contact_model must be 'binary' or 'gaussian'")
         if str(self.hic_normalize).lower() not in {"counts", "probability"}:
             raise ValueError("hic_normalize must be 'counts' or 'probability'")
         if int(self.hic_block_size) <= 0:
@@ -281,7 +282,6 @@ class Protocol:
             "production_seed_stride",
             "production_overwrite",
             "hic_enable",
-            "hic_contact_model",
             "hic_contact_radius",
             "hic_gaussian_sigma",
             "hic_frame_start",

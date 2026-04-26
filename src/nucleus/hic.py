@@ -1,8 +1,14 @@
 """
 Synthetic Hi-C generation from one or many HOOMD/GSD trajectories.
 
-The matrix is computed only from genomic chromatin beads. Non-genomic nucleolar
-scaffold particles and the SPB are excluded by using n_chrom from the saved
+The contact kernel is a truncated Gaussian
+    K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
+         = 0                         otherwise
+This produces smoother maps than a binary cutoff and is well suited to the
+sparse contact statistics of yeast, where chromosome XII tends to dominate.
+
+Only genomic chromatin beads contribute. Non-genomic nucleolar scaffold
+particles and the SPB are excluded by using n_chrom from the saved
 configuration.npz metadata.
 """
 
@@ -42,7 +48,6 @@ def _normalise_optional_int(value):
 
 
 def _validate_contact_options(
-    contact_model: str,
     contact_radius: float,
     gaussian_sigma: float,
     frame_start: int,
@@ -52,11 +57,8 @@ def _validate_contact_options(
     normalize: str,
     block_size: int,
 ):
-    contact_model = str(contact_model).lower()
     normalize = str(normalize).lower()
 
-    if contact_model not in {"binary", "gaussian"}:
-        raise ValueError("hic_contact_model must be 'binary' or 'gaussian'")
     if float(contact_radius) <= 0.0:
         raise ValueError("hic_contact_radius must be > 0")
     if float(gaussian_sigma) <= 0.0:
@@ -73,7 +75,7 @@ def _validate_contact_options(
         raise ValueError("hic_normalize must be 'counts' or 'probability'")
     if int(block_size) <= 0:
         raise ValueError("hic_block_size must be > 0")
-    return contact_model, normalize
+    return normalize
 
 
 def _load_metadata(metadata_path: str, bin_size=None):
@@ -187,7 +189,6 @@ def _find_trajectory_files(sim_dir: str) -> list[str]:
 def _accumulate_frame_contacts(
     acc: np.ndarray,
     pos: np.ndarray,
-    contact_model: str,
     contact_radius: float,
     gaussian_sigma: float,
     block_size: int,
@@ -206,11 +207,8 @@ def _accumulate_frame_contacts(
             diff = pi[:, None, :] - pj[None, :, :]
             d2 = np.einsum("ijk,ijk->ij", diff, diff, optimize=True)
 
-            if contact_model == "binary":
-                values = d2 <= r2_cut
-            else:
-                values = np.exp(-d2 * inv_two_sigma2)
-                values[d2 > r2_cut] = 0.0
+            values = np.exp(-d2 * inv_two_sigma2)
+            values[d2 > r2_cut] = 0.0
 
             if i0 == j0:
                 acc[i0:i1, j0:j1] += values
@@ -331,8 +329,7 @@ def make_hic_map_from_trajectories(
     metadata_path: str,
     outdir: str,
     *,
-    contact_model: str = "binary",
-    contact_radius: float = 2.0,
+    contact_radius: float = 2.5,
     gaussian_sigma: float = 1.0,
     frame_start: int = 0,
     frame_stop=None,
@@ -351,8 +348,7 @@ def make_hic_map_from_trajectories(
         raise ValueError("trajectory_paths is empty")
 
     frame_stop = _normalise_optional_int(frame_stop)
-    contact_model, normalize = _validate_contact_options(
-        contact_model=contact_model,
+    normalize = _validate_contact_options(
         contact_radius=float(contact_radius),
         gaussian_sigma=float(gaussian_sigma),
         frame_start=int(frame_start),
@@ -375,14 +371,14 @@ def make_hic_map_from_trajectories(
     if int(l_poly.sum()) != n_chrom:
         raise ValueError(f"Inconsistent metadata: sum(l_poly)={int(l_poly.sum())}, n_chrom={n_chrom}")
 
-    acc_dtype = np.uint32 if contact_model == "binary" else np.float64
-    contact_sum = np.zeros((n_chrom, n_chrom), dtype=acc_dtype)
+    contact_sum = np.zeros((n_chrom, n_chrom), dtype=np.float64)
     total_frames = 0
     frames_per_trajectory = []
 
     print(
-        f"[hic] building aggregated {contact_model} Hi-C from {len(trajectory_paths)} trajectory file(s), "
-        f"n_chrom={n_chrom}, r={float(contact_radius):g} sigma"
+        f"[hic] building aggregated gaussian Hi-C from {len(trajectory_paths)} trajectory file(s), "
+        f"n_chrom={n_chrom}, r_cut={float(contact_radius):g} sigma, "
+        f"sigma_g={float(gaussian_sigma):g} sigma"
     )
 
     for traj_idx, trajectory_path in enumerate(trajectory_paths):
@@ -397,7 +393,7 @@ def make_hic_map_from_trajectories(
             )
             frames_per_trajectory.append(len(indices))
             print(f"[hic] trajectory {traj_idx + 1}/{len(trajectory_paths)} -> {os.path.basename(trajectory_path)} | {len(indices)} frame(s)")
-            for k, frame_idx in enumerate(indices, start=1):
+            for frame_idx in indices:
                 frame = traj[frame_idx]
                 if frame.particles.N < n_chrom:
                     raise ValueError(
@@ -408,7 +404,6 @@ def make_hic_map_from_trajectories(
                 _accumulate_frame_contacts(
                     acc=contact_sum,
                     pos=pos,
-                    contact_model=contact_model,
                     contact_radius=float(contact_radius),
                     gaussian_sigma=float(gaussian_sigma),
                     block_size=int(block_size),
@@ -444,7 +439,6 @@ def make_hic_map_from_trajectories(
         chr_id=chr_id,
         typeid=typeid,
         bin_size=np.int32(bin_size),
-        contact_model=np.array(contact_model),
         contact_radius=np.float64(contact_radius),
         gaussian_sigma=np.float64(gaussian_sigma),
         normalize=np.array(normalize),
@@ -481,7 +475,6 @@ def make_hic_map_from_trajectories(
         "frame_start": int(frame_start),
         "frame_stop": frame_stop,
         "frame_stride": int(frame_stride),
-        "contact_model": contact_model,
         "contact_radius": float(contact_radius),
         "gaussian_sigma": float(gaussian_sigma),
         "ignore_diagonal": bool(ignore_diagonal),
@@ -514,7 +507,6 @@ def make_hic_from_directory(sim_dir: str):
             trajectory_paths=trajectory_paths,
             metadata_path=metadata_path,
             outdir=sim_dir,
-            contact_model=ptc.hic_contact_model,
             contact_radius=float(ptc.hic_contact_radius),
             gaussian_sigma=float(ptc.hic_gaussian_sigma),
             frame_start=int(ptc.hic_frame_start),
