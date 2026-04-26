@@ -30,8 +30,8 @@ class NucleolarField(hoomd.md.force.Custom):
     q(p) = sum_i ((p_i - center_i) / axis_i)^2
 
     The field is zero inside the ellipsoid. It does not create a hard wall; it
-    only prevents the rDNA/scaffold phase from collapsing into an unconstrained
-    sphere or leaking away from the anti-SPB nucleolar compartment.
+    only prevents the rDNA phase from collapsing into an unconstrained sphere
+    or leaking away from the anti-SPB nucleolar compartment.
     """
 
     def __init__(self, k, center, axes, target_typeids):
@@ -86,9 +86,8 @@ class NucleolusExclusionField(hoomd.md.force.Custom):
         U(p) = 0.5 * k * max(0, 1 - q(p))^2
         q(p) = sum_i ((p_i - center_i) / axis_i)^2
 
-    It is intended for scaffold-free or hybrid nucleolus models where the
-    nucleolus is represented as a physical excluded volume without filling the
-    compartment with non-genomic particles. The force is zero outside the
+    The nucleolus is represented as a physical excluded volume without filling
+    the compartment with non-genomic particles. The force is zero outside the
     ellipsoid and points outward for particles inside it.
     """
 

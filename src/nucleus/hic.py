@@ -11,8 +11,8 @@ The contact kernel is a truncated Gaussian:
     K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
          = 0                         otherwise
 
-Only genomic chromatin beads contribute. Non-genomic nucleolar scaffold
-particles and the SPB are excluded by using n_chrom from configuration.npz.
+Only genomic chromatin beads contribute. The SPB is excluded by using
+n_chrom from configuration.npz.
 """
 
 from __future__ import annotations

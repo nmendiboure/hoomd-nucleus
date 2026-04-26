@@ -107,13 +107,10 @@ def _make_wall_force(ptc):
 
 def _make_custom_fields(ptc):
     fields = []
-    mode = str(getattr(ptc, "nucleolus_mode", "scaffold")).lower()
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
 
-    # rDNA/scaffold confinement: keeps nucleolar material inside the calibrated
-    # ellipsoid. In scaffold-free field mode, this acts on rDNA only because no
-    # scaffold particles exist.
-    if mode in {"field", "hybrid", "scaffold"} and float(ptc.nucleolar_field_k) > 0.0:
+    # rDNA confinement inside the calibrated nucleolar ellipsoid.
+    if float(ptc.nucleolar_field_k) > 0.0:
         nuc_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES]
         fields.append(custom.NucleolarField(
             k=float(ptc.nucleolar_field_k),
@@ -122,11 +119,9 @@ def _make_custom_fields(ptc):
             target_typeids=nuc_typeids,
         ))
 
-    # Non-rDNA chromatin exclusion: replaces the mechanical crowding of many
-    # scaffold beads in field/hybrid modes. This is intentionally not enabled
-    # in legacy scaffold mode, where scaffold particles provide material
-    # exclusion by pair interactions.
-    if mode in {"field", "hybrid"} and float(ptc.nucleolus_exclusion_k) > 0.0:
+    # Non-rDNA chromatin (dna/cen/telo) is pushed out of the nucleolar ellipsoid
+    # by an analytic exclusion field.
+    if float(ptc.nucleolus_exclusion_k) > 0.0:
         chrom_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES]
         fields.append(custom.NucleolusExclusionField(
             k=float(ptc.nucleolus_exclusion_k),
@@ -543,8 +538,8 @@ def _log_protocol_summary(ptc, outdir: str):
     )
     info(
         "run",
-        f"nucleolus={ptc.nucleolus_mode} | rDNA_field_k={float(ptc.nucleolar_field_k):g} | "
-        f"exclusion_k={float(ptc.nucleolus_exclusion_k):g} | scaffold_occupancy={float(ptc.nucleolar_scaffold_occupancy):g}",
+        f"nucleolus: rDNA_field_k={float(ptc.nucleolar_field_k):g} | "
+        f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
     )
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 

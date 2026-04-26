@@ -32,16 +32,6 @@ class Protocol:
         self.nucleolus_c = 14.0
         self.nucleolus_pack_margin = 1.15
 
-        # Nucleolus representation.
-        #   field    : scaffold-free; rDNA confinement + chromatin exclusion field
-        #   hybrid   : low/moderate scaffold occupancy + analytic exclusion field
-        #   scaffold : legacy material scaffold model without analytic exclusion
-        self.nucleolus_mode = "field"
-
-        # Non-genomic nucleolar scaffold. Ignored in nucleolus_mode=field.
-        self.nucleolar_scaffold_count = "auto"
-        self.nucleolar_scaffold_occupancy = 0.0
-
         # Initial configuration
         self.init_jitter = 0.04
         self.saw_bias_strength = 1.0
@@ -222,19 +212,11 @@ class Protocol:
             raise ValueError("nucleolus_axis_ratio must be three positive numbers")
         self.nucleolus_axis_ratio = ratio.tolist()
 
-        self.nucleolus_mode = str(self.nucleolus_mode).strip().lower()
-        allowed_modes = {"field", "hybrid", "scaffold"}
-        if self.nucleolus_mode not in allowed_modes:
-            raise ValueError("nucleolus_mode must be one of: field, hybrid, scaffold")
         if float(self.nucleolar_field_k) < 0.0:
             raise ValueError("nucleolar_field_k must be >= 0")
         if float(self.nucleolus_exclusion_k) < 0.0:
             raise ValueError("nucleolus_exclusion_k must be >= 0")
 
-        if str(self.nucleolar_scaffold_count).lower() != "auto" and int(self.nucleolar_scaffold_count) < 0:
-            raise ValueError("nucleolar_scaffold_count must be >= 0 or 'auto'")
-        if not (0.0 <= float(self.nucleolar_scaffold_occupancy) <= 0.85):
-            raise ValueError("nucleolar_scaffold_occupancy must be in [0, 0.85]")
         if float(self.nucleolus_pack_margin) < 1.0:
             raise ValueError("nucleolus_pack_margin must be >= 1.0")
         if float(self.init_jitter) < 0.0:
