@@ -14,7 +14,7 @@ bin_size:              5000      # 5 kb / genomic bead
 nucleus_radius:        20.0      # sigma; with bead_length=50 nm → R≈1 µm
 spb_wall_fraction:     0.95      # SPB fixed close to the -X nuclear pole
 rabl_cen_shell:        5.0       # centromere initial sites sampled near SPB
-blender:               false     # set true only if Blender is installed
+blender:               true     # set true only if Blender is installed
 notice_level:          2
 
 # ─── Nucleolus geometry ───────────────────────────────────────────────────────
