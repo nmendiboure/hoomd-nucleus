@@ -1,16 +1,12 @@
 """
-V1 yeast nucleus initial configuration builder.
+Yeast nucleus initial configuration builder.
 
-Design goals
-------------
 - One effective haploid genome at homogeneous resolution.
 - Rabl-like centromere clustering at a fixed SPB.
-- A clipped anti-SPB nucleolar ellipsoid with automatically calibrated lattice
-  volume fraction.
-- Genomic chr XII rDNA beads placed inside the nucleolar compartment.
-- Non-genomic nucleolar scaffold beads separated from rDNA and excluded from
-  downstream Hi-C by construction.
-- No hidden fallback that silently produces Saturn rings or membrane belts.
+- Clipped anti-SPB nucleolar ellipsoid (auto-calibrated volume fraction).
+- Chr XII rDNA beads placed inside the nucleolar compartment.
+- Non-genomic nucleolar scaffold beads separated from rDNA, excluded from
+  Hi-C by construction.
 """
 
 from __future__ import annotations
@@ -19,6 +15,7 @@ import numpy as np
 import gsd.hoomd
 
 import nucleus.genome as gn
+from nucleus._log import info
 
 _DIRS = np.array(
     [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
@@ -700,24 +697,14 @@ def set_chromosomes(protocol, npz_path=None):
     global_packing = n_mobile / n_sites
     nuc_occupancy = n_inside / max(1, len(s_nuc))
 
-    print()
-    print(f"  V1 yeast nucleus | {gn.N_CHR} chromosomes | bin_size = {bin_size} bp/bead")
-    print(f"  genomic chromatin: {n_chrom} beads | nucleolar scaffold: {n_scaffold} | SPB: 1")
-    print(f"  total particles: {n_total}")
-    print(f"  nucleus: R = {R:.2f} sigma | box = {box:.2f} sigma | lattice sites = {n_sites}")
-    print(
-        f"  nucleolus: center=({nuc_center[0]:.2f},0,0) axes="
-        f"({nuc_axes[0]:.2f},{nuc_axes[1]:.2f},{nuc_axes[2]:.2f}) "
-        f"|S_nuc|={len(s_nuc)} ({100*nuc_frac:.2f}% discrete nucleus)"
-    )
-    print(
-        f"  nucleolar occupancy: {n_inside}/{len(s_nuc)} = {nuc_occupancy:.3f} "
-        f"({n_rdna_chain} chrXII rDNA + {n_scaffold} scaffold)"
-    )
-    print(f"  rDNA chain Rg = {rdna_rg:.2f} sigma | centroid_x = {rdna_centroid[0]:.2f}")
-    print(f"  telomeres: {len(telo_ids)} | bonds: {len(bonds_group)} | angles: {len(angles_group)}")
-    print(f"  global lattice occupancy: {global_packing:.3f}")
-    print()
+    info("build",
+         f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb) "
+         f"| bin {bin_size} bp | R {R:.1f} sigma")
+    info("build",
+         f"nucleolus {100*nuc_frac:.1f}% (axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
+         f"| occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
+    info("build",
+         f"{len(bonds_group)} bonds | {len(angles_group)} angles | lattice fill {global_packing:.2f}")
 
     if npz_path:
         np.savez(
@@ -778,7 +765,7 @@ def fire_calibration(
     max_displacement = float(ptc.fire_max_displacement if max_displacement is None else max_displacement)
 
     if n_blocks <= 0 or n_steps <= 0:
-        print(f"  [{label}] skipped")
+        info("fire", f"{label} skipped")
         return
 
     group_all = hoomd.filter.All()
@@ -802,25 +789,23 @@ def fire_calibration(
     simulation.operations.integrator = fire
     simulation.operations.writers.append(gsd_writer)
     simulation.run(0)
-    print(f"  [{label}] E_pot/N = {thermo.potential_energy / n_particles:.4g}")
+    e0 = thermo.potential_energy / n_particles
 
+    blocks_used = n_blocks
     for i in range(n_blocks):
         simulation.run(n_steps)
         if fire.converged:
-            print(f"  [{label}] converged at block {i + 1}/{n_blocks}")
+            blocks_used = i + 1
             break
-    else:
-        print(f"  [{label}] reached max blocks ({n_blocks})")
 
-    print(f"  [{label}] E_pot/N = {thermo.potential_energy / n_particles:.4g}")
+    e1 = thermo.potential_energy / n_particles
+    status = "converged" if fire.converged else "max blocks"
+    info("fire", f"{label} {status} in {blocks_used}/{n_blocks} blocks  E/N {e0:+.3g} -> {e1:+.3g}")
 
     for _ in range(len(fire.forces)):
         fire.forces.pop()
     for _ in range(len(fire.methods)):
         fire.methods.pop()
 
-    # Detach exactly the writer used by this FIRE stage. Avoid pop(0),
-    # which can remove the wrong writer if another logger/writer is added
-    # before the FIRE writer in the operations list.
     if gsd_writer in simulation.operations.writers:
         simulation.operations.writers.remove(gsd_writer)

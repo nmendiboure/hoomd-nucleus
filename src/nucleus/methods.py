@@ -7,6 +7,8 @@ import sys
 
 import hoomd
 
+from nucleus._log import info
+
 
 # ---------------------------------------------------------------------------
 # Simulation infrastructure
@@ -17,16 +19,16 @@ def check_barcode(barcode: str, data: str, config_path: str) -> bool:
     barcode_dir = os.path.join(data, barcode)
 
     if os.path.exists(barcode_dir):
-        print(f"Barcode {barcode} matches — existing directory found.")
         cfg_copy = os.path.join(barcode_dir, "config.yaml")
         if not os.path.exists(cfg_copy):
             shutil.copy(config_path, cfg_copy)
+        info("setup", f"barcode {barcode} reused")
         return False
 
     os.makedirs(barcode_dir, exist_ok=False)
     shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
     open(os.path.join(barcode_dir, barcode), "w").close()
-    print(f"New barcode {barcode} — FIRE calibration needed.")
+    info("setup", f"barcode {barcode} new (FIRE will run)")
     return True
 
 
@@ -34,10 +36,10 @@ def get_device(notice_level: int = 2):
     """Initialise HOOMD on GPU if available, otherwise CPU."""
     try:
         device = hoomd.device.GPU(notice_level=notice_level)
-        print("Running on GPU:", device.device)
+        info("setup", f"device GPU ({device.device})")
     except RuntimeError:
         device = hoomd.device.CPU(notice_level=notice_level)
-        print("Running on CPU")
+        info("setup", "device CPU")
     return device
 
 
