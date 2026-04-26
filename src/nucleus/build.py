@@ -639,10 +639,10 @@ def set_chromosomes(protocol, npz_path=None):
     mass[spb_idx] = 1.0e4 * float(protocol.lj_mass)
 
     # --- topology ----------------------------------------------------------
-    # "cohesin" is pre-registered with zero instances so production runs can
+    # "smc" is pre-registered with zero instances so production runs can
     # append loop bonds via state snapshots without altering the bond type
     # registry mid-simulation.
-    bond_types = ["backbone", "cen_spb", "cohesin"]
+    bond_types = ["backbone", "cen_spb", "smc"]
     backbone_bonds = []
     for c in range(gn.N_CHR):
         s = int(starts[c])

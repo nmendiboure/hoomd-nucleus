@@ -29,11 +29,11 @@ _HOOMD_SEED_MAX = 65535
 
 # --- Force factories -------------------------------------------------------
 
-def _make_bond_forces(ptc, cohesin_k: float = 0.0):
+def _make_bond_forces(ptc, smc_k: float = 0.0):
     """Create topology forces.
 
-    Backbone bonds are FENE/WCA. Centromere-SPB and cohesin loops are harmonic.
-    Cohesin bonds may already exist in the initial GSD. Their stiffness is set
+    Backbone bonds are FENE/WCA. Centromere-SPB and smc loops are harmonic.
+    smc bonds may already exist in the initial GSD. Their stiffness is set
     explicitly here so FIRE can use k=0 in the core phase and k=target in the
     full phase / production phase.
     """
@@ -52,12 +52,12 @@ def _make_bond_forces(ptc, cohesin_k: float = 0.0):
         delta=0.0,
     )
     fene_bonds.params["cen_spb"] = inactive_fene
-    fene_bonds.params["cohesin"] = inactive_fene
+    fene_bonds.params["smc"] = inactive_fene
 
     harmonic_bonds = hoomd.md.bond.Harmonic()
     harmonic_bonds.params["backbone"] = dict(k=0.0, r0=1.0)
     harmonic_bonds.params["cen_spb"] = dict(k=float(ptc.k_cen_spb), r0=float(ptc.r0_cen_spb))
-    harmonic_bonds.params["cohesin"] = dict(k=float(cohesin_k), r0=_LOOPS_BOND_R0)
+    harmonic_bonds.params["smc"] = dict(k=float(smc_k), r0=_LOOPS_BOND_R0)
 
     harmonic_angles = hoomd.md.angle.Harmonic()
     harmonic_angles.params["backbone"] = dict(k=float(ptc.k_angle), t0=float(ptc.r0_angle))
@@ -273,21 +273,21 @@ def _sample_loops_for_replicate(ptc, loop_seed: int, l_poly, starts):
 
 
 def _inject_loop_bonds_into_frame(frame, loops):
-    """Add cohesin loop bonds directly to the initial GSD frame before FIRE."""
+    """Add smc loop bonds directly to the initial GSD frame before FIRE."""
     if not loops:
         return frame
 
     bond_types = list(frame.bonds.types)
-    if "cohesin" not in bond_types:
-        bond_types.append("cohesin")
+    if "smc" not in bond_types:
+        bond_types.append("smc")
         frame.bonds.types = bond_types
-    cohesin_typeid = bond_types.index("cohesin")
+    smc_typeid = bond_types.index("smc")
 
     n0 = int(frame.bonds.N)
     old_group = np.asarray(frame.bonds.group, dtype=np.int32).reshape((n0, 2))
     old_typeid = np.asarray(frame.bonds.typeid, dtype=np.uint32).reshape((n0,))
     loop_group = np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.int32)
-    loop_typeid = np.full(len(loops), int(cohesin_typeid), dtype=np.uint32)
+    loop_typeid = np.full(len(loops), int(smc_typeid), dtype=np.uint32)
 
     frame.bonds.N = n0 + len(loops)
     frame.bonds.group = np.vstack([old_group, loop_group])
@@ -305,11 +305,11 @@ def _make_fire_forces(ptc, loops):
     """Return core/full force lists for FIRE.
 
     Core FIRE relaxes the polymer, walls and soft fields while loop bonds are
-    present but mechanically inert. Full FIRE then activates cohesin bonds so
+    present but mechanically inert. Full FIRE then activates smc bonds so
     the looped state is already relaxed before production starts.
     """
-    fene_core, harmonic_core, angles_core = _make_bond_forces(ptc, cohesin_k=0.0)
-    fene_full, harmonic_full, angles_full = _make_bond_forces(ptc, cohesin_k=_loop_k_for(ptc, loops))
+    fene_core, harmonic_core, angles_core = _make_bond_forces(ptc, smc_k=0.0)
+    fene_full, harmonic_full, angles_full = _make_bond_forces(ptc, smc_k=_loop_k_for(ptc, loops))
 
     core_forces = [
         fene_core,
@@ -421,7 +421,7 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
 
     fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(
         ptc,
-        cohesin_k=_loop_k_for(ptc, loops),
+        smc_k=_loop_k_for(ptc, loops),
     )
     full_forces = [
         fene_bonds,

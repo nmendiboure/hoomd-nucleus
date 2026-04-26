@@ -3,7 +3,7 @@
 Coarse-grained molecular dynamics model of the *Saccharomyces cerevisiae*
 nucleus during G2/M, run on top of [HOOMD-blue](https://glotzerlab.engin.umich.edu/hoomd-blue/).
 The model targets first-order Hi-C structure (Rabl configuration, nucleolar
-isolation of chromosome XII, telomere periphery, optional static cohesin loops)
+isolation of chromosome XII, telomere periphery, optional static smc loops)
 without overfitting.
 
 ## Contents
@@ -13,7 +13,7 @@ without overfitting.
 3. [Geometry](#3-geometry)
 4. [Genome representation](#4-genome-representation)
 5. [Force field](#5-force-field)
-6. [Static cohesin loops](#6-static-cohesin-loops)
+6. [Static smc loops](#6-static-smc-loops)
 7. [Pipeline](#7-pipeline)
 8. [Reproducibility](#8-reproducibility)
 9. [Console output](#9-console-output)
@@ -31,7 +31,7 @@ without overfitting.
 | Rabl configuration: 16 centromeres tethered to a single SPB | Bipolar mitotic spindle pulling forces |
 | Nucleolar isolation of chr XII rDNA inside a clipped ellipsoid | Active processes (transcription, replication forks) |
 | Telomere peripheral tendency (soft, not pinned) | Nuclear envelope deformation |
-| Optional static cohesin loops with strict topological exclusion | Dynamic loop extrusion, condensin |
+| Optional static smc loops with strict topological exclusion | Dynamic loop extrusion, condensin |
 | Hi-C as a population average over independent replicates | Single-cell observables beyond coarse statistics |
 
 The system is designed so that every interaction has a clear biophysical
@@ -291,7 +291,7 @@ radius `nucleus_radius`, repulsive only.
 | WCA | `hoomd.md.pair.ForceShiftedLJ` | every pair (default) |
 | FENE backbone | `hoomd.md.bond.FENEWCA` | bond type `backbone` |
 | CEN–SPB | `hoomd.md.bond.Harmonic` | bond type `cen_spb` |
-| Loops | `hoomd.md.bond.Harmonic` | bond type `cohesin` (production only) |
+| Loops | `hoomd.md.bond.Harmonic` | bond type `smc` (production only) |
 | Angle | `hoomd.md.angle.Harmonic` | angle type `backbone` |
 | Nucleolar attractive LJ | overrides on `ForceShiftedLJ` | nucleolar pairs |
 | Nucleolar field | `nucleus.custom.NucleolarField` | `rdna`, `nuc_scaffold` |
@@ -300,16 +300,16 @@ radius `nucleus_radius`, repulsive only.
 
 ---
 
-## 6. Static cohesin loops
+## 6. Static smc loops
 
 A static, equilibrium loop ensemble (Naumova 2013, Schalbetter 2017,
-Bonev 2017). Cohesin residence times in yeast G2/M (~10–30 min) exceed
+Bonev 2017). smc residence times in yeast G2/M (~10–30 min) exceed
 the Hi-C observation window, so an averaged ensemble of long-lived
 loops captures the dominant signal without modelling extrusion dynamics.
 
 ### 6.1 Implementation
 
-One `cohesin` harmonic bond per loop, anchors on the same chromosome:
+One `smc` harmonic bond per loop, anchors on the same chromosome:
 
 $$
 U_\mathrm{loop}(r) = \tfrac{1}{2}\, k_\mathrm{loop}\,(r - r_0)^{2}
@@ -379,7 +379,7 @@ $\sigma^{2}(\text{Hi-C}) = \sigma^{2}_\text{thermal} + \sigma^{2}_\text{loops}$.
 
 ### 6.5 Topological exclusion
 
-Two cohesin rings cannot interpenetrate in vivo. The non-overlap +
+Two smc rings cannot interpenetrate in vivo. The non-overlap +
 gap rule enforces this in one shot: it forbids both nesting (loop
 inside loop) and interlocking (anchors interleaved). Verified
 empirically: 0 nested pairs and 0 interlocked pairs across 10
@@ -453,7 +453,7 @@ For each replicate:
 1. Reload `calibration.gsd` into a fresh `Simulation`.
 2. Build the full force field (everything except FIRE-only minimizer
    bits).
-3. Sample the cohesin loop ensemble for this replicate (if enabled),
+3. Sample the smc loop ensemble for this replicate (if enabled),
    inject bonds via a snapshot, ramp $k$.
 4. Thermalise momenta at $k_B T = 1$.
 5. Run `n_run_steps` of NVT Langevin dynamics with timestep
@@ -497,7 +497,7 @@ RNG used downstream:
 |---|---|
 | Initial SAW placement | `seed` directly via `numpy.random.default_rng(seed)` |
 | Per-replicate Langevin | `seed + production_seed_offset + i × production_seed_stride` |
-| Per-replicate loop sampling | `SHA-256(seed‖i‖"cohesin-loops-v1")[:16]` |
+| Per-replicate loop sampling | `SHA-256(seed‖i‖"smc-loops-v1")[:16]` |
 
 Loop seeds are namespaced to prevent correlations between thermal noise
 patterns and loop ensembles.
@@ -611,7 +611,7 @@ WCA reduced units, FIRE internals, and YAML syntax knobs are omitted
 | `telomere_peripheral_k` | 0.25 | Telomere outward pull |
 | `telomere_target_radius_fraction` | 0.88 | Target peripheral radius |
 
-### Static cohesin loops
+### Static smc loops
 
 | Parameter | Default | Effect |
 |---|---|---|
@@ -657,7 +657,7 @@ The physical and biological choices follow these sources (non-exhaustive):
 - **Albert et al., J. Cell Biol. 202, 201 (2013)** — quantitative
   yeast 3D genome organisation.
 - **Schalbetter et al., Nat. Cell Biol. 19, 1071 (2017)** — yeast
-  G2/M Hi-C, cohesin loop signature.
+  G2/M Hi-C, smc loop signature.
 - **Lazar-Stefanita et al., EMBO J. 36, 2684 (2017)** — yeast Hi-C
   across the cell cycle.
 - **Naumova et al., Science 342, 948 (2013)** — static loop ensemble

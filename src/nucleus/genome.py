@@ -3,7 +3,7 @@ S. cerevisiae R64-4-1 genome reference data.
 
 One effective haploid genome in G2/M. Sister chromatids are not explicit:
 their average effect is absorbed by coarse-grain polymer stiffness and the
-static cohesin loop ensemble.
+static smc loop ensemble.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """
-Static cohesin loop ensemble.
+Static smc loop ensemble.
 
-One harmonic bond (type "cohesin") per loop, anchors on the same chromosome.
+One harmonic bond (type "smc") per loop, anchors on the same chromosome.
 Loops are resampled per replicate to capture inter-cellular variability and
 are deterministic from a derived seed.
 
@@ -25,7 +25,7 @@ import numpy as np
 import nucleus.genome as gn
 
 # Internal sampling constants.
-_LOOP_SEED_NAMESPACE = "cohesin-loops-v1"
+_LOOP_SEED_NAMESPACE = "smc-loops-v1"
 _MAX_PLACEMENT_ATTEMPTS = 200
 
 
@@ -102,7 +102,7 @@ def sample_loops(
     params: LoopParams,
 ) -> tuple[list[tuple[int, int, float]], dict]:
     """
-    Sample a static cohesin loop ensemble.
+    Sample a static smc loop ensemble.
 
     Returns
     -------

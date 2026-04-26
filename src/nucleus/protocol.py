@@ -70,7 +70,7 @@ class Protocol:
         self.telomere_peripheral_k = 0.25
         self.telomere_target_radius_fraction = 0.88
 
-        # Static cohesin loops (10 user knobs, biological constraints hard-coded)
+        # Static smc loops (10 user knobs, biological constraints hard-coded)
         self.loops_enable = False
         self.loops_mean_spacing_kb = 40.0
         self.loops_size_min_kb = 10.0

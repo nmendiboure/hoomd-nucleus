@@ -52,7 +52,7 @@ nucleolar_field_k:             20.0
 telomere_peripheral_k:              0.25
 telomere_target_radius_fraction:    0.88
 
-# ─── Static cohesin loops ──────────────────────────────────── [tunable] ────
+# ─── Static smc loops ──────────────────────────────────── [tunable] ────
 # One harmonic bond per loop. Loops are sampled at the start of each
 # production replicate and ramped to full stiffness. Distribution is
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
@@ -65,7 +65,7 @@ loops_size_mean_kb:            25.0
 loops_exclude_cen_kb:          10.0    # half-width forbidden around CEN
 loops_exclude_telo_kb:          5.0    # forbidden window at chromosome ends
 loops_min_gap_kb:               5.0    # min DNA gap between two loops
-loops_bond_k:                  20.0    # ~ k_fene; cohesin ring is near-rigid
+loops_bond_k:                  20.0    # ~ k_fene; smc ring is near-rigid
 loops_ramp_steps:              4000    # equilibration steps used to ramp k from 0
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
