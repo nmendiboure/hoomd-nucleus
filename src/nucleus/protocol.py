@@ -32,9 +32,15 @@ class Protocol:
         self.nucleolus_c = 14.0
         self.nucleolus_pack_margin = 1.15
 
-        # Non-genomic nucleolar scaffold
+        # Nucleolus representation.
+        #   field    : scaffold-free; rDNA confinement + chromatin exclusion field
+        #   hybrid   : low/moderate scaffold occupancy + analytic exclusion field
+        #   scaffold : legacy material scaffold model without analytic exclusion
+        self.nucleolus_mode = "field"
+
+        # Non-genomic nucleolar scaffold. Ignored in nucleolus_mode=field.
         self.nucleolar_scaffold_count = "auto"
-        self.nucleolar_scaffold_occupancy = 0.28
+        self.nucleolar_scaffold_occupancy = 0.0
 
         # Initial configuration
         self.init_jitter = 0.04
@@ -64,7 +70,8 @@ class Protocol:
         self.r_cut_nucleolus = 2.5
         self.epsilon_chromatin_nucleolus = 0.35
         self.r_cut_chromatin_nucleolus = 1.6
-        self.nucleolar_field_k = 20.0
+        self.nucleolar_field_k = 10.0
+        self.nucleolus_exclusion_k = 5.0
 
         # Telomere peripheral tendency
         self.telomere_peripheral_k = 0.25
@@ -214,6 +221,15 @@ class Protocol:
         if ratio.shape != (3,) or np.any(ratio <= 0.0):
             raise ValueError("nucleolus_axis_ratio must be three positive numbers")
         self.nucleolus_axis_ratio = ratio.tolist()
+
+        self.nucleolus_mode = str(self.nucleolus_mode).strip().lower()
+        allowed_modes = {"field", "hybrid", "scaffold"}
+        if self.nucleolus_mode not in allowed_modes:
+            raise ValueError("nucleolus_mode must be one of: field, hybrid, scaffold")
+        if float(self.nucleolar_field_k) < 0.0:
+            raise ValueError("nucleolar_field_k must be >= 0")
+        if float(self.nucleolus_exclusion_k) < 0.0:
+            raise ValueError("nucleolus_exclusion_k must be >= 0")
 
         if str(self.nucleolar_scaffold_count).lower() != "auto" and int(self.nucleolar_scaffold_count) < 0:
             raise ValueError("nucleolar_scaffold_count must be >= 0 or 'auto'")

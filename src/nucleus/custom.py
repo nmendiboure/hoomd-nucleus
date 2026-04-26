@@ -76,6 +76,67 @@ class NucleolarField(hoomd.md.force.Custom):
             arrays.potential_energy[local_idx] = u_out
 
 
+class NucleolusExclusionField(hoomd.md.force.Custom):
+    """
+    Soft ellipsoidal exclusion field for non-nucleolar chromatin.
+
+    This field is the complement of NucleolarField. It penalizes selected
+    particles only when they enter the nucleolar ellipsoid:
+
+        U(p) = 0.5 * k * max(0, 1 - q(p))^2
+        q(p) = sum_i ((p_i - center_i) / axis_i)^2
+
+    It is intended for scaffold-free or hybrid nucleolus models where the
+    nucleolus is represented as a physical excluded volume without filling the
+    compartment with non-genomic particles. The force is zero outside the
+    ellipsoid and points outward for particles inside it.
+    """
+
+    def __init__(self, k, center, axes, target_typeids):
+        super().__init__(aniso=False)
+        self.k = float(k)
+        self.center = np.asarray(center, dtype=np.float64).reshape(3)
+        self.axes = np.asarray(axes, dtype=np.float64).reshape(3)
+        self.target_typeids = np.asarray(list(target_typeids), dtype=np.int32)
+        if np.any(self.axes <= 0.0):
+            raise ValueError(f"NucleolusExclusionField axes must be > 0; got {self.axes}")
+
+    def set_forces(self, timestep):
+        with self.cpu_local_force_arrays as arrays:
+            arrays.force[:] = 0.0
+            arrays.potential_energy[:] = 0.0
+            if self.k <= 0.0:
+                return
+
+            with self._state.cpu_local_snapshot as snap:
+                pos = np.array(snap.particles.position, copy=True)
+                tid = np.array(snap.particles.typeid, copy=True)
+
+            mask = np.isin(tid, self.target_typeids)
+            if not mask.any():
+                return
+
+            d_all = (pos[mask] - self.center) / self.axes
+            q_all = np.sum(d_all * d_all, axis=1)
+            inside = q_all < 1.0
+            if not inside.any():
+                return
+
+            d_in = d_all[inside]
+            q_in = q_all[inside]
+            grad_q = 2.0 * d_in / self.axes
+
+            # U = 0.5 * k * (1 - q)^2 for q < 1
+            # F = -dU/dx = k * (1 - q) * grad(q), pointing outward.
+            amp = self.k * (1.0 - q_in)
+            f_in = amp[:, None] * grad_q
+            u_in = 0.5 * self.k * (1.0 - q_in) ** 2
+
+            local_idx = np.where(mask)[0][inside]
+            arrays.force[local_idx] = f_in
+            arrays.potential_energy[local_idx] = u_in
+
+
 class TelomerePeripheralField(hoomd.md.force.Custom):
     """
     Weak outward radial restoring force on telomeres that drift too far inward.

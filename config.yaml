@@ -5,7 +5,7 @@
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
 bin_size:              5000      # bp / bead
-nucleus_radius:        16.0      # sigma; with bead_length=50 nm → R ~ 1 µm
+nucleus_radius:        18.0      # sigma; with bead_length=50 nm → R ~ 1 µm
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
@@ -21,9 +21,14 @@ nucleolus_b:                14.0
 nucleolus_c:                14.0
 nucleolus_pack_margin:      1.15
 
-# ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
-nucleolar_scaffold_count:      auto
-nucleolar_scaffold_occupancy:  0.15
+# ─── Nucleolus representation ─────────────────────────────── [tunable] ────
+# field    = default fast model: no scaffold beads; rDNA confinement +
+#            analytic exclusion of dna/cen/telo from the nucleolar ellipsoid.
+# hybrid   = low scaffold occupancy + analytic exclusion field.
+# scaffold = legacy material scaffold model, slower and useful as an ablation.
+nucleolus_mode:                field
+nucleolar_scaffold_count:      0
+nucleolar_scaffold_occupancy:  0.0
 
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
@@ -44,9 +49,10 @@ r0_angle:    180.0
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
 epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
-epsilon_chromatin_nucleolus:   0.35
+epsilon_chromatin_nucleolus:   0.25
 r_cut_chromatin_nucleolus:     1.6
-nucleolar_field_k:             20.0
+nucleolar_field_k:             10.0   # keeps rDNA inside the nucleolus
+nucleolus_exclusion_k:         5.0    # keeps dna/cen/telo outside the nucleolus
 
 # ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25
@@ -88,16 +94,16 @@ dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
 fire_max_displacement: 0.05
-n_fire_core_blocks:    40
-n_fire_full_blocks:    40
+n_fire_core_blocks:    50
+n_fire_full_blocks:    50
 n_fire_steps:          1000
-fire_dump_period:      2000
+fire_dump_period:      50000
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
 n_run_steps:           100000
-run_dump_period:          200
-production_replicates:     10
+run_dump_period:          500
+production_replicates:     30
 production_seed_offset:     1
 production_seed_stride:     1
 production_overwrite:    true

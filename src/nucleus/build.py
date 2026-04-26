@@ -5,8 +5,9 @@ Yeast nucleus initial configuration builder.
 - Rabl-like centromere clustering at a fixed SPB.
 - Clipped anti-SPB nucleolar ellipsoid (auto-calibrated volume fraction).
 - Chr XII rDNA beads placed inside the nucleolar compartment.
-- Non-genomic nucleolar scaffold beads separated from rDNA, excluded from
-  Hi-C by construction.
+- Optional non-genomic nucleolar scaffold beads separated from rDNA, excluded
+  from Hi-C by construction. In the default field mode, the nucleolus is a
+  scaffold-free ellipsoidal compartment maintained by analytic fields.
 """
 
 from __future__ import annotations
@@ -420,7 +421,16 @@ def set_chromosomes(protocol, npz_path=None):
     else:
         nuc_center, nuc_axes, s_nuc, s_out, nuc_frac = _manual_nucleolus_lattice(protocol)
 
-    n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
+    nucleolus_mode = str(getattr(protocol, "nucleolus_mode", "scaffold")).lower()
+    if nucleolus_mode == "field":
+        n_scaffold = 0
+    elif nucleolus_mode in {"hybrid", "scaffold"}:
+        n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
+    else:
+        raise RuntimeError(
+            f"[build] unsupported nucleolus_mode={nucleolus_mode!r}; "
+            "expected 'field', 'hybrid' or 'scaffold'."
+        )
     if n_scaffold < 0:
         raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
     protocol.nucleolar_scaffold_count = int(n_scaffold)
@@ -484,10 +494,11 @@ def set_chromosomes(protocol, npz_path=None):
     bridge_endpoint = np.array(bridge_endpoint_key, dtype=float)
     occupied.add(bridge_endpoint_key)
 
-    # Scaffold beads are intentionally placed AFTER the genomic chromosomes.
-    # They live in S_nuc whereas non-rDNA chromatin is forbidden from S_nuc, so
-    # delaying them greatly improves SAW robustness without changing the final
-    # nucleolar compartment.
+    # Scaffold beads, when enabled, are intentionally placed AFTER the genomic
+    # chromosomes. They live in S_nuc whereas non-rDNA chromatin is forbidden
+    # from S_nuc, so delaying them greatly improves SAW robustness without
+    # changing the final nucleolar compartment. In field mode this section is
+    # skipped and the dynamic exclusion is handled analytically in custom.py.
 
     # --- chromosomes -------------------------------------------------------
     chr_order = sorted(range(gn.N_CHR), key=lambda c: -l_poly[c])
@@ -701,7 +712,8 @@ def set_chromosomes(protocol, npz_path=None):
          f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb) "
          f"| bin {bin_size} bp | R {R:.1f} sigma")
     info("build",
-         f"nucleolus {100*nuc_frac:.1f}% (axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
+         f"nucleolus mode={nucleolus_mode} | {100*nuc_frac:.1f}% "
+         f"(axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
          f"| occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
     info("build",
          f"{len(bonds_group)} bonds | {len(angles_group)} angles | lattice fill {global_packing:.2f}")
@@ -726,6 +738,7 @@ def set_chromosomes(protocol, npz_path=None):
             angles_group=angles_group,
             angles_typeid=angles_typeid,
             angles_types=np.array(angle_types),
+            nucleolus_mode=np.array(nucleolus_mode),
             nucleolus_center=nuc_center,
             nucleolus_axes=np.array(nuc_axes, dtype=float),
             nucleolus_fraction_discrete=np.float64(nuc_frac),

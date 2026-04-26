@@ -103,3 +103,47 @@ def make_blender_sphere(radius: float, path: str):
     bpy.context.object.select_set(True)
     bpy.ops.wm.obj_export(filepath=path)
     print(f"Sphere mesh saved → {path}")
+
+
+def make_blender_ellipsoid(center, axes, path: str, *, name: str = "nucleolus"):
+    """Generate an ellipsoid mesh via Blender and save it as OBJ.
+
+    The exported vertices are baked in simulation coordinates. For the nucleolus,
+    call this only after build.set_chromosomes(), because auto axes are calibrated
+    there and stored back onto the Protocol object.
+    """
+    import bpy
+    import numpy as np
+
+    check_blender_installation()
+
+    center = np.asarray(center, dtype=float).reshape(3)
+    axes = np.asarray(axes, dtype=float).reshape(3)
+    if np.any(axes <= 0.0):
+        raise ValueError(f"Ellipsoid axes must be > 0; got {axes}")
+
+    bpy.ops.object.select_all(action="SELECT")
+    bpy.ops.object.delete(use_global=False)
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        segments=256,
+        ring_count=128,
+        radius=1.0,
+        location=tuple(center.tolist()),
+    )
+    obj = bpy.context.object
+    obj.name = str(name)
+    obj.scale = tuple(axes.tolist())
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+
+    # Bake scale and translation into the mesh vertices. OVITO then sees an
+    # ellipsoid already centered at the anti-SPB nucleolar position, not a unit
+    # sphere at the origin with an object transform attached.
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+
+    bpy.ops.wm.obj_export(filepath=path)
+    print(
+        "Ellipsoid mesh saved → "
+        f"{path} | center=({center[0]:.3g}, {center[1]:.3g}, {center[2]:.3g}) "
+        f"axes=({axes[0]:.3g}, {axes[1]:.3g}, {axes[2]:.3g})"
+    )

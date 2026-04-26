@@ -107,14 +107,34 @@ def _make_wall_force(ptc):
 
 def _make_custom_fields(ptc):
     fields = []
-    if float(ptc.nucleolar_field_k) > 0.0:
+    mode = str(getattr(ptc, "nucleolus_mode", "scaffold")).lower()
+    axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
+
+    # rDNA/scaffold confinement: keeps nucleolar material inside the calibrated
+    # ellipsoid. In scaffold-free field mode, this acts on rDNA only because no
+    # scaffold particles exist.
+    if mode in {"field", "hybrid", "scaffold"} and float(ptc.nucleolar_field_k) > 0.0:
         nuc_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES]
         fields.append(custom.NucleolarField(
             k=float(ptc.nucleolar_field_k),
             center=ptc.nucleolus_center,
-            axes=(float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c)),
+            axes=axes,
             target_typeids=nuc_typeids,
         ))
+
+    # Non-rDNA chromatin exclusion: replaces the mechanical crowding of many
+    # scaffold beads in field/hybrid modes. This is intentionally not enabled
+    # in legacy scaffold mode, where scaffold particles provide material
+    # exclusion by pair interactions.
+    if mode in {"field", "hybrid"} and float(ptc.nucleolus_exclusion_k) > 0.0:
+        chrom_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES]
+        fields.append(custom.NucleolusExclusionField(
+            k=float(ptc.nucleolus_exclusion_k),
+            center=ptc.nucleolus_center,
+            axes=axes,
+            target_typeids=chrom_typeids,
+        ))
+
     if float(ptc.telomere_peripheral_k) > 0.0:
         fields.append(custom.TelomerePeripheralField(
             k=float(ptc.telomere_peripheral_k),
@@ -521,6 +541,11 @@ def _log_protocol_summary(ptc, outdir: str):
         f"production per cell: {int(ptc.n_run_steps)} steps | dt={float(ptc.dt_langevin):g} | "
         f"reduced time={_production_clock_text(ptc)}",
     )
+    info(
+        "run",
+        f"nucleolus={ptc.nucleolus_mode} | rDNA_field_k={float(ptc.nucleolar_field_k):g} | "
+        f"exclusion_k={float(ptc.nucleolus_exclusion_k):g} | scaffold_occupancy={float(ptc.nucleolar_scaffold_occupancy):g}",
+    )
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 
 
@@ -561,6 +586,44 @@ def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_me
     return ptc, frame, spb_idx, l_poly, loops, stats, build_elapsed
 
 
+def _write_nucleolus_mesh_if_needed(ptc, outdir: str):
+    """Write the calibrated nucleolar ellipsoid mesh for visualisation.
+
+    The nucleolus axes may be auto-calibrated by build.set_chromosomes().
+    Therefore this must be called after the first replicate has been built,
+    using the replicate-local Protocol object returned by the builder.
+    """
+    if not bool(ptc.blender):
+        return
+
+    center = np.asarray(ptc.nucleolus_center, dtype=float).reshape(3)
+    axes = np.asarray(
+        [float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c)],
+        dtype=float,
+    )
+    obj_path = os.path.join(outdir, "nucleolus_ellipsoid.obj")
+    if os.path.exists(obj_path):
+        info(
+            "mesh",
+            f"reusing nucleolus ellipsoid -> {os.path.basename(obj_path)} | "
+            f"center=({center[0]:.2f},{center[1]:.2f},{center[2]:.2f}) | "
+            f"axes=({axes[0]:.2f},{axes[1]:.2f},{axes[2]:.2f})",
+        )
+        return
+
+    info(
+        "mesh",
+        f"writing nucleolus ellipsoid -> {os.path.basename(obj_path)} | "
+        f"center=({center[0]:.2f},{center[1]:.2f},{center[2]:.2f}) | "
+        f"axes=({axes[0]:.2f},{axes[1]:.2f},{axes[2]:.2f})",
+    )
+    md.make_blender_ellipsoid(
+        center=center,
+        axes=axes,
+        path=obj_path,
+        name="nucleolus",
+    )
+
 def _write_replicate_metadata(outdir: str, rep_idx: int, rep_metadata_path: str):
     """Keep a generic metadata file for the Hi-C entry point."""
     generic_metadata_path = os.path.join(outdir, "configuration.npz")
@@ -596,6 +659,8 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         seeds=seeds,
         rep_metadata_path=rep_metadata_path,
     )
+    if rep_idx == 0:
+        _write_nucleolus_mesh_if_needed(ptc, outdir)
     _write_lattice_frame(frame, lattice_path)
     info("build", f"{label} lattice -> {os.path.basename(lattice_path)}")
     _write_replicate_metadata(outdir, rep_idx, rep_metadata_path)
