@@ -6,11 +6,13 @@ import time
 
 import gsd.hoomd
 import hoomd
+import numpy as np
 
 import nucleus.build as build
 import nucleus.custom as custom
 import nucleus.genome as gn
 import nucleus.hic as hic
+import nucleus.loops as loops_mod
 import nucleus.methods as md
 import nucleus.protocol as protocol
 
@@ -33,10 +35,22 @@ def _make_bond_forces(ptc):
         sigma=sigma,
         delta=0.0,
     )
+    # "cohesin" loop bonds are only ever active through the harmonic table.
+    # Keep them inert in the FENE table so the type registry stays consistent.
+    fene_bonds.params["cohesin"] = dict(
+        k=0.0,
+        r0=10.0 * float(ptc.nucleus_radius),
+        epsilon=0.0,
+        sigma=sigma,
+        delta=0.0,
+    )
 
     harmonic_bonds = hoomd.md.bond.Harmonic()
     harmonic_bonds.params["backbone"] = dict(k=0.0, r0=1.0)
     harmonic_bonds.params["cen_spb"] = dict(k=float(ptc.k_cen_spb), r0=float(ptc.r0_cen_spb))
+    # Loops start at k=0 and are ramped to loops_bond_k inside production runs
+    # only. During FIRE this entry stays inert.
+    harmonic_bonds.params["cohesin"] = dict(k=0.0, r0=float(ptc.loops_bond_r0))
 
     harmonic_angles = hoomd.md.angle.Harmonic()
     harmonic_angles.params["backbone"] = dict(k=float(ptc.k_angle), t0=float(ptc.r0_angle))
@@ -246,10 +260,77 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
     simulation.operations.integrator = run_integrator
     simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
 
-    return simulation, group_all
+    return simulation, group_all, harmonic_bonds
 
 
-def _run_one_production(device, ptc, calib_traj_path: str, spb_idx: int, rep_idx: int, outdir: str):
+def _inject_loop_bonds(simulation, loops, cohesin_typeid: int):
+    """Append cohesin loop bonds to the live state via a snapshot."""
+    if not loops:
+        return
+    snap = simulation.state.get_snapshot()
+    n_existing = int(snap.bonds.N)
+    n_new = len(loops)
+
+    new_groups = np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.int32)
+    new_typeids = np.full(n_new, int(cohesin_typeid), dtype=np.uint32)
+
+    full_groups = np.vstack([np.asarray(snap.bonds.group, dtype=np.int32), new_groups])
+    full_typeids = np.concatenate([np.asarray(snap.bonds.typeid, dtype=np.uint32), new_typeids])
+
+    snap.bonds.N = n_existing + n_new
+    snap.bonds.group[:] = full_groups
+    snap.bonds.typeid[:] = full_typeids
+    simulation.state.set_snapshot(snap)
+
+
+def _ramp_loop_k(simulation, harmonic_bonds, ptc):
+    """Ramp the cohesin harmonic stiffness from 0 to loops_bond_k in chunks."""
+    n_chunks = max(1, int(ptc.loops_ramp_chunks))
+    n_steps_total = max(0, int(ptc.loops_ramp_steps))
+    if n_steps_total == 0:
+        harmonic_bonds.params["cohesin"] = dict(
+            k=float(ptc.loops_bond_k),
+            r0=float(ptc.loops_bond_r0),
+        )
+        return
+
+    n_per_chunk = max(1, n_steps_total // n_chunks)
+    k_target = float(ptc.loops_bond_k)
+    r0 = float(ptc.loops_bond_r0)
+
+    for i in range(1, n_chunks + 1):
+        k_now = k_target * (i / n_chunks)
+        harmonic_bonds.params["cohesin"] = dict(k=k_now, r0=r0)
+        simulation.run(n_per_chunk)
+    # Pin to exact target in case of rounding above.
+    harmonic_bonds.params["cohesin"] = dict(k=k_target, r0=r0)
+
+
+def _resolve_replicate_loops(ptc, rep_idx: int, l_poly, starts):
+    """Sample (or reuse) the loop ensemble for one replicate."""
+    if not bool(ptc.loops_enable):
+        return [], None
+
+    base_seed = int(ptc.seed)
+    if bool(ptc.loops_resample_per_replicate):
+        loop_seed = loops_mod.derive_loop_seed(base_seed, rep_idx)
+    else:
+        # Deterministic shared seed across all replicates.
+        loop_seed = loops_mod.derive_loop_seed(base_seed, -1)
+
+    params = loops_mod.LoopParams.from_protocol(ptc)
+    loops = loops_mod.sample_loops(
+        seed=loop_seed,
+        l_poly=l_poly,
+        starts=starts,
+        bin_size=int(ptc.bin_size),
+        params=params,
+    )
+    return loops, loop_seed
+
+
+def _run_one_production(device, ptc, calib_traj_path: str, spb_idx: int, rep_idx: int,
+                          outdir: str, l_poly, starts):
     rep_seed = _replicate_seed(ptc, rep_idx)
     traj_path = _trajectory_path(outdir, rep_idx)
 
@@ -261,13 +342,33 @@ def _run_one_production(device, ptc, calib_traj_path: str, spb_idx: int, rep_idx
             return traj_path
 
     print(f"[run] production replicate {rep_idx + 1}/{int(ptc.production_replicates)} | seed={rep_seed}")
-    simulation, group_all = _make_production_simulation(
+    simulation, group_all, harmonic_bonds = _make_production_simulation(
         device=device,
         ptc=ptc,
         calib_traj_path=calib_traj_path,
         spb_idx=spb_idx,
         rep_seed=rep_seed,
     )
+
+    loops, loop_seed = _resolve_replicate_loops(ptc, rep_idx, l_poly, starts)
+    if loops:
+        snap = simulation.state.get_snapshot()
+        cohesin_typeid = list(snap.bonds.types).index("cohesin")
+        _inject_loop_bonds(simulation, loops, cohesin_typeid)
+        print(
+            f"  [loops] replicate {rep_idx + 1}: {len(loops)} loops injected "
+            f"| seed={loop_seed} | ramping k 0→{ptc.loops_bond_k} "
+            f"in {ptc.loops_ramp_chunks} chunks ({ptc.loops_ramp_steps} steps)"
+        )
+        _ramp_loop_k(simulation, harmonic_bonds, ptc)
+        loops_mod.write_loops_metadata(
+            traj_path=traj_path,
+            seed=loop_seed,
+            params=loops_mod.LoopParams.from_protocol(ptc),
+            loops=loops,
+        )
+    elif bool(ptc.loops_enable):
+        print(f"  [loops] replicate {rep_idx + 1}: 0 loops sampled (check params)")
 
     update_every = min(5000, max(1, int(ptc.n_run_steps)))
     print_action = custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every)
@@ -363,6 +464,8 @@ def run(config_path: str, outdir: str = None):
 
     _print_run_time_metadata(ptc)
 
+    starts = np.concatenate([[0], np.cumsum(np.asarray(l_poly[:-1], dtype=np.int64))]).astype(np.int64)
+
     produced = []
     for rep_idx in range(int(ptc.production_replicates)):
         produced.append(
@@ -373,6 +476,8 @@ def run(config_path: str, outdir: str = None):
                 spb_idx=spb_idx,
                 rep_idx=rep_idx,
                 outdir=out,
+                l_poly=l_poly,
+                starts=starts,
             )
         )
 

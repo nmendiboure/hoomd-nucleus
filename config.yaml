@@ -1,4 +1,4 @@
-# hoomd-nucleus — robust mitotic S. cerevisiae nucleus at 5 kb/bead
+# hoomd-nucleus V1 — robust mitotic S. cerevisiae nucleus at 5 kb/bead
 # Goal: reproduce first-order yeast Hi-C structure without overfitting.
 # Model choices:
 #   - one effective haploid genome, no explicit sister chromatids
@@ -6,6 +6,7 @@
 #   - telomeres weakly enriched near the periphery, not pinned
 #   - chr XII rDNA inside a clipped anti-SPB nucleolar compartment
 #   - non-genomic nucleolar scaffold beads excluded from Hi-C
+#   - no SMC loops in V1; add later only if the baseline Hi-C lacks cis compaction
 #
 # Sections marked [tunable] expose the ~15 knobs that actually shape the model.
 # Sections marked [reduced units] / [metadata] are kept fixed unless you are
@@ -95,10 +96,44 @@ fire_dump_period:      2000
 dt_langevin:           0.005
 n_run_steps:           100000
 run_dump_period:       200
-production_replicates: 25
+production_replicates: 2
 production_seed_offset: 1
 production_seed_stride: 1
 production_overwrite:  true
+
+# ─── Static cohesin loop ensemble ──────────────────────────── [tunable] ────
+# Loops are sampled once per replicate to capture inter-cellular variability.
+# Each loop is one harmonic bond ("cohesin") between two beads of the same
+# chromosome. Loops are added at the start of production (after FIRE) and the
+# stiffness is ramped from 0 to loops_bond_k over loops_ramp_steps steps to
+# avoid explosive forces on initially distant anchors.
+#
+# Sampling is fully deterministic from a derived seed (base seed + replicate
+# index). The realised loop list is dumped as <trajectory>_loops.json.
+loops_enable:                  true
+loops_n_per_chr:               auto         # int or "auto" (Poisson on chr_kb / mean_spacing)
+loops_mean_spacing_kb:         40.0         # average spacing between loops (kb of DNA); 30 also defensible but produces 25% deficit under strict non-overlap
+loops_distribution:            exponential  # "exponential" or "gaussian"
+loops_size_min_kb:             10.0
+loops_size_max_kb:             100.0
+loops_size_mean_kb:            25.0
+loops_size_sigma_kb:           15.0         # only used by "gaussian"
+loops_exclude_cen_kb:          10.0         # half-width forbidden around centromeres
+loops_exclude_telo_kb:          5.0         # forbidden window at chromosome ends
+loops_exclude_rdna:            true         # disallow anchors on chr XII rDNA beads
+loops_forbid_span_cen:         true         # reject loops bracketing the centromere
+# Strict non-overlap: every pair of loops on the same chromosome must be fully
+# disjoint AND separated by at least loops_min_gap_kb of DNA. This forbids
+# both nested and interlocked loops in one rule (cohesin rings cannot
+# interpenetrate). If the loop budget cannot be filled under this constraint
+# you will see a [loops] WARNING; raise loops_mean_spacing_kb in that case.
+loops_min_gap_kb:               5.0
+loops_max_attempts_per_loop:   200
+loops_resample_per_replicate:  true         # false → all replicates share one ensemble
+loops_bond_k:                  30.0         # ≈ k_fene; cohesin ring is biophysically near-rigid (thermal wobble ~0.18 σ at this k)
+loops_bond_r0:                  1.0         # contact distance (reduced units); WCA pushes effective anchor separation to ~1.05–1.10 σ
+loops_ramp_steps:              4000         # equilibration steps used to ramp k from 0
+loops_ramp_chunks:               20         # number of k-update points along the ramp
 
 # ─── Synthetic Hi-C map ────────────────────────────────────── [tunable] ────
 # Truncated gaussian kernel: K(d) = exp(-d^2 / (2 sigma_g^2)) for d <= r_cut.

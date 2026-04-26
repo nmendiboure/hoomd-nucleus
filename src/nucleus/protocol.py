@@ -10,7 +10,7 @@ import yaml
 
 
 class Protocol:
-    """YAML-backed configuration object for the yeast nucleus model."""
+    """YAML-backed configuration object for the V1 yeast nucleus model."""
 
     def __init__(self, path: str):
         # Geometry / genome
@@ -73,6 +73,37 @@ class Protocol:
         # Optional weak mitotic telomere peripheral tendency
         self.telomere_peripheral_k = 0.25
         self.telomere_target_radius_fraction = 0.88
+
+        # Static cohesin-like loop ensemble. Loops are added at the start of
+        # each production run (after FIRE) and ramped to full stiffness over
+        # `loops_ramp_steps` steps. Resampling per replicate is the source of
+        # inter-cellular variability.
+        self.loops_enable = False
+        self.loops_n_per_chr = "auto"
+        self.loops_mean_spacing_kb = 40.0
+        self.loops_distribution = "exponential"
+        self.loops_size_min_kb = 10.0
+        self.loops_size_max_kb = 100.0
+        self.loops_size_mean_kb = 25.0
+        self.loops_size_sigma_kb = 15.0
+        self.loops_exclude_cen_kb = 10.0
+        self.loops_exclude_telo_kb = 5.0
+        self.loops_exclude_rdna = True
+        self.loops_forbid_span_cen = True
+        # Strict non-overlap: every pair of loops on the same chromosome must
+        # be disjoint AND separated by at least loops_min_gap_kb of DNA. This
+        # forbids both nesting and interlocking in one rule.
+        self.loops_min_gap_kb = 5.0
+        self.loops_max_attempts_per_loop = 200
+        self.loops_resample_per_replicate = True
+        # Cohesin rings hold the two anchors much more tightly than thermal
+        # noise. k=30 ≈ k_fene matches a near-rigid topological constraint
+        # while remaining numerically tame after ramping. The effective anchor
+        # separation is ~1.05–1.10 sigma due to WCA competition with r0.
+        self.loops_bond_k = 30.0
+        self.loops_bond_r0 = 1.0
+        self.loops_ramp_steps = 4000
+        self.loops_ramp_chunks = 20
 
         # Physical metadata. The simulation is run in reduced units. Use
         # seconds_per_tau only after calibrating against experimental MSD.
@@ -267,6 +298,34 @@ class Protocol:
             raise ValueError("hic_block_size must be > 0")
         if int(self.hic_plot_dpi) <= 0:
             raise ValueError("hic_plot_dpi must be > 0")
+
+        if bool(self.loops_enable):
+            if str(self.loops_n_per_chr).lower() != "auto" and int(self.loops_n_per_chr) < 0:
+                raise ValueError("loops_n_per_chr must be >= 0 or 'auto'")
+            if float(self.loops_mean_spacing_kb) <= 0.0:
+                raise ValueError("loops_mean_spacing_kb must be > 0")
+            if str(self.loops_distribution).lower() not in {"exponential", "gaussian"}:
+                raise ValueError("loops_distribution must be 'exponential' or 'gaussian'")
+            if float(self.loops_size_min_kb) <= 0.0:
+                raise ValueError("loops_size_min_kb must be > 0")
+            if float(self.loops_size_max_kb) <= float(self.loops_size_min_kb):
+                raise ValueError("loops_size_max_kb must be > loops_size_min_kb")
+            if not (float(self.loops_size_min_kb) <= float(self.loops_size_mean_kb) <= float(self.loops_size_max_kb)):
+                raise ValueError("loops_size_mean_kb must be in [size_min_kb, size_max_kb]")
+            if float(self.loops_size_sigma_kb) <= 0.0:
+                raise ValueError("loops_size_sigma_kb must be > 0")
+            if float(self.loops_exclude_cen_kb) < 0.0 or float(self.loops_exclude_telo_kb) < 0.0:
+                raise ValueError("loops_exclude_*_kb must be >= 0")
+            if float(self.loops_min_gap_kb) < 0.0:
+                raise ValueError("loops_min_gap_kb must be >= 0")
+            if int(self.loops_max_attempts_per_loop) <= 0:
+                raise ValueError("loops_max_attempts_per_loop must be >= 1")
+            if float(self.loops_bond_k) < 0.0:
+                raise ValueError("loops_bond_k must be >= 0")
+            if float(self.loops_bond_r0) <= 0.0:
+                raise ValueError("loops_bond_r0 must be > 0")
+            if int(self.loops_ramp_steps) < 0 or int(self.loops_ramp_chunks) <= 0:
+                raise ValueError("loops_ramp_steps must be >= 0 and loops_ramp_chunks >= 1")
 
     def _convert_degrees_to_radians(self):
         self.r0_angle = float(np.radians(float(self.r0_angle)))
