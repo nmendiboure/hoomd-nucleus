@@ -96,10 +96,31 @@ class Protocol:
         # configs, it will be split into core + full stages.
         self.n_fire_blocks = None
 
-        # Langevin production run
+        # Production run
         self.dt_langevin = 0.005
         self.n_run_steps = 100000
         self.run_dump_period = 1000
+        self.production_replicates = 1
+        self.production_seed_offset = 1
+        self.production_seed_stride = 1
+        self.production_overwrite = True
+
+        # Synthetic Hi-C post-processing
+        self.hic_enable = True
+        self.hic_contact_model = "binary"
+        self.hic_contact_radius = 2.0
+        self.hic_gaussian_sigma = 1.0
+        self.hic_frame_start = 0
+        self.hic_frame_stop = None
+        self.hic_frame_stride = 1
+        self.hic_ignore_diagonal = True
+        self.hic_ignore_neighbors = 1
+        self.hic_normalize = "probability"
+        self.hic_output_prefix = "hic"
+        self.hic_block_size = 512
+        self.hic_plot_enable = True
+        self.hic_plot_dpi = 300
+        self.hic_plot_formats = ["png", "pdf"]
 
         self._uid = 0
         self._raw_config: dict[str, Any] = {}
@@ -147,10 +168,9 @@ class Protocol:
         for attr, value in list(self.__dict__.items()):
             if isinstance(value, str):
                 stripped = value.strip()
-                if stripped.lower() == "auto":
+                if stripped.lower() in {"auto", "none", "null"}:
                     continue
                 try:
-                    # Handles "5e-8" and simple numeric strings.
                     if any(ch in stripped.lower() for ch in ("e", ".")):
                         setattr(self, attr, float(stripped))
                 except ValueError:
@@ -164,6 +184,23 @@ class Protocol:
             blocks = int(self.n_fire_blocks)
             self.n_fire_core_blocks = max(1, int(round(0.65 * blocks)))
             self.n_fire_full_blocks = max(0, blocks - self.n_fire_core_blocks)
+
+        if isinstance(self.hic_plot_formats, str):
+            self.hic_plot_formats = [self.hic_plot_formats]
+
+        norm_formats = []
+        for fmt in self.hic_plot_formats:
+            if fmt is None:
+                continue
+            s = str(fmt).strip().lower().lstrip(".")
+            if s:
+                norm_formats.append(s)
+        if not norm_formats:
+            norm_formats = ["png"]
+        self.hic_plot_formats = norm_formats
+
+        if isinstance(self.hic_frame_stop, str) and self.hic_frame_stop.lower() in {"none", "null", ""}:
+            self.hic_frame_stop = None
 
     def _validate(self):
         if self.seed is None:
@@ -205,14 +242,63 @@ class Protocol:
             raise ValueError("dt_fire and dt_langevin must be > 0")
         if int(self.n_run_steps) < 0:
             raise ValueError("n_run_steps must be >= 0")
+        if int(self.production_replicates) <= 0:
+            raise ValueError("production_replicates must be >= 1")
+        if int(self.production_seed_stride) <= 0:
+            raise ValueError("production_seed_stride must be >= 1")
+        if int(self.hic_frame_start) < 0:
+            raise ValueError("hic_frame_start must be >= 0")
+        if self.hic_frame_stop is not None and int(self.hic_frame_stop) <= int(self.hic_frame_start):
+            raise ValueError("hic_frame_stop must be null or > hic_frame_start")
+        if int(self.hic_frame_stride) <= 0:
+            raise ValueError("hic_frame_stride must be >= 1")
+        if float(self.hic_contact_radius) <= 0.0:
+            raise ValueError("hic_contact_radius must be > 0")
+        if float(self.hic_gaussian_sigma) <= 0.0:
+            raise ValueError("hic_gaussian_sigma must be > 0")
+        if int(self.hic_ignore_neighbors) < 0:
+            raise ValueError("hic_ignore_neighbors must be >= 0")
+        if str(self.hic_contact_model).lower() not in {"binary", "gaussian"}:
+            raise ValueError("hic_contact_model must be 'binary' or 'gaussian'")
+        if str(self.hic_normalize).lower() not in {"counts", "probability"}:
+            raise ValueError("hic_normalize must be 'counts' or 'probability'")
+        if int(self.hic_block_size) <= 0:
+            raise ValueError("hic_block_size must be > 0")
+        if int(self.hic_plot_dpi) <= 0:
+            raise ValueError("hic_plot_dpi must be > 0")
 
     def _convert_degrees_to_radians(self):
         self.r0_angle = float(np.radians(float(self.r0_angle)))
 
     def _make_barcode(self):
+        excluded = {
+            "spb_position",
+            "nucleolus_center",
+            # Production sampling / postprocessing options do not change the
+            # relaxed physical model and must not force a new barcode.
+            "production_replicates",
+            "production_seed_offset",
+            "production_seed_stride",
+            "production_overwrite",
+            "hic_enable",
+            "hic_contact_model",
+            "hic_contact_radius",
+            "hic_gaussian_sigma",
+            "hic_frame_start",
+            "hic_frame_stop",
+            "hic_frame_stride",
+            "hic_ignore_diagonal",
+            "hic_ignore_neighbors",
+            "hic_normalize",
+            "hic_output_prefix",
+            "hic_block_size",
+            "hic_plot_enable",
+            "hic_plot_dpi",
+            "hic_plot_formats",
+        }
         payload = {
             k: v for k, v in self.__dict__.items()
-            if not k.startswith("_") and k not in {"spb_position", "nucleolus_center"}
+            if not k.startswith("_") and k not in excluded
         }
         serial = yaml.safe_dump(payload, sort_keys=True, default_flow_style=False)
         h = hashlib.sha256(serial.encode()).hexdigest()

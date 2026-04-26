@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import os
 import time
 
@@ -9,6 +10,7 @@ import hoomd
 import nucleus.build as build
 import nucleus.custom as custom
 import nucleus.genome as gn
+import nucleus.hic as hic
 import nucleus.methods as md
 import nucleus.protocol as protocol
 
@@ -132,10 +134,164 @@ def _set_langevin_gamma(langevin, particle_types, gamma):
             pass
 
 
-def run(config_path: str, outdir: str = None):
-    """Main simulation driver: build initial config → staged FIRE → Langevin."""
+def _trajectory_path(outdir: str, rep_idx: int) -> str:
+    return os.path.join(outdir, f"trajectory_{int(rep_idx):03d}.gsd")
 
-    # ── I. Load configuration ─────────────────────────────────────────────
+
+def _replicate_seed(ptc, rep_idx: int) -> int:
+    return int(ptc.seed) + int(ptc.production_seed_offset) + int(rep_idx) * int(ptc.production_seed_stride)
+
+
+def _remove_old_trajectories(outdir: str):
+    for path in glob.glob(os.path.join(outdir, "trajectory_*.gsd")):
+        os.remove(path)
+
+
+def _write_lattice_frame(frame, path: str):
+    if os.path.exists(path):
+        os.remove(path)
+    with gsd.hoomd.open(name=path, mode="x") as f:
+        f.append(frame)
+
+
+def _run_fire_if_needed(simulation, ptc, calib_traj_path, lattice_init_path,
+                         group_all, thermo, core_forces, full_forces,
+                         n_particles, spb_idx, do_fire: bool):
+    if not do_fire and os.path.exists(calib_traj_path):
+        print("Calibration already done — loading last FIRE frame.")
+        simulation.create_state_from_gsd(calib_traj_path)
+        return
+
+    if os.path.exists(calib_traj_path):
+        os.remove(calib_traj_path)
+    simulation.create_state_from_gsd(lattice_init_path)
+
+    def make_fire_writer(mode: str):
+        return hoomd.write.GSD(
+            filename=calib_traj_path,
+            trigger=hoomd.trigger.Periodic(int(ptc.fire_dump_period)),
+            dynamic=["property"],
+            filter=group_all,
+            mode=mode,
+        )
+
+    build.fire_calibration(
+        simulation=simulation,
+        ptc=ptc,
+        gsd_writer=make_fire_writer("xb"),
+        n_particles=n_particles,
+        thermo=thermo,
+        forces=core_forces,
+        spb_idx=spb_idx,
+        n_blocks=int(ptc.n_fire_core_blocks),
+        n_steps=int(ptc.n_fire_steps),
+        label="FIRE core-WCA",
+    )
+
+    build.fire_calibration(
+        simulation=simulation,
+        ptc=ptc,
+        gsd_writer=make_fire_writer("ab"),
+        n_particles=n_particles,
+        thermo=thermo,
+        forces=full_forces,
+        spb_idx=spb_idx,
+        n_blocks=int(ptc.n_fire_full_blocks),
+        n_steps=int(ptc.n_fire_steps),
+        label="FIRE full",
+    )
+
+
+def _print_run_time_metadata(ptc):
+    reduced_time = float(ptc.dt_langevin) * int(ptc.n_run_steps)
+    inertial_tau = md.get_tau_inertial(
+        float(ptc.bead_length),
+        float(ptc.bead_mass),
+        float(ptc.temp),
+        float(ptc.lj_mass),
+        float(ptc.lj_sigma),
+        float(ptc.lj_kt),
+    )
+    print(f"reduced time per production run = {reduced_time:.3g} tau | dt = {ptc.dt_langevin} tau")
+    print(f"metadata inertial tau = {inertial_tau:.3e} s (not a calibrated chromatin clock)")
+    if float(ptc.seconds_per_tau) > 0.0:
+        t_sim = md.get_total_simu_time(float(ptc.seconds_per_tau), float(ptc.dt_langevin), int(ptc.n_run_steps))
+        print(f"MSD-calibrated time per run = {t_sim:.3e} s using seconds_per_tau={ptc.seconds_per_tau}")
+    else:
+        print("physical contact times disabled: set seconds_per_tau after MSD calibration")
+
+
+def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int, rep_seed: int):
+    simulation = hoomd.Simulation(device=device, seed=int(rep_seed))
+    simulation.create_state_from_gsd(calib_traj_path)
+
+    group_all = hoomd.filter.All()
+    group_spb = hoomd.filter.Tags([int(spb_idx)])
+    group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
+
+    fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(ptc)
+    wall_force = _make_wall_force(ptc)
+    custom_fields = _make_custom_fields(ptc)
+    pair_full = _make_pair_force(ptc, include_nucleolus_attraction=True)
+    full_forces = [fene_bonds, harmonic_bonds, harmonic_angles, pair_full, wall_force] + custom_fields
+
+    langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
+    _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
+
+    run_integrator = hoomd.md.Integrator(
+        dt=float(ptc.dt_langevin),
+        methods=[langevin],
+        forces=full_forces,
+    )
+    simulation.operations.integrator = run_integrator
+    simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
+
+    return simulation, group_all
+
+
+def _run_one_production(device, ptc, calib_traj_path: str, spb_idx: int, rep_idx: int, outdir: str):
+    rep_seed = _replicate_seed(ptc, rep_idx)
+    traj_path = _trajectory_path(outdir, rep_idx)
+
+    if os.path.exists(traj_path):
+        if bool(ptc.production_overwrite):
+            os.remove(traj_path)
+        else:
+            print(f"[run] trajectory already exists, skipping replicate {rep_idx}: {traj_path}")
+            return traj_path
+
+    print(f"[run] production replicate {rep_idx + 1}/{int(ptc.production_replicates)} | seed={rep_seed}")
+    simulation, group_all = _make_production_simulation(
+        device=device,
+        ptc=ptc,
+        calib_traj_path=calib_traj_path,
+        spb_idx=spb_idx,
+        rep_seed=rep_seed,
+    )
+
+    update_every = min(5000, max(1, int(ptc.n_run_steps)))
+    print_action = custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every)
+    print_updater = hoomd.update.CustomUpdater(action=print_action, trigger=update_every)
+    simulation.operations.updaters.append(print_updater)
+
+    gsd_writer = hoomd.write.GSD(
+        filename=traj_path,
+        trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
+        dynamic=["property"],
+        filter=group_all,
+        mode="xb",
+    )
+    simulation.operations.writers.append(gsd_writer)
+
+    simulation.run(int(ptc.n_run_steps))
+    time.sleep(0.5)
+    print(f"[run] done replicate {rep_idx + 1} -> {traj_path}")
+    return traj_path
+
+
+def run(config_path: str, outdir: str = None):
+    """Main driver: build initial config -> FIRE -> multiple production runs."""
+
     ptc = protocol.Protocol(config_path)
     barcode = str(ptc.uid)
 
@@ -143,21 +299,20 @@ def run(config_path: str, outdir: str = None):
     data = os.path.join(outdir, "data") if outdir else os.path.join(project_dir, "data")
     out = os.path.join(data, barcode)
     os.makedirs(data, exist_ok=True)
+    os.makedirs(out, exist_ok=True)
 
     lattice_init_path = os.path.join(out, "lattice_init.gsd")
     calib_traj_path = os.path.join(out, "calibration.gsd")
-    traj_gsd_path = os.path.join(out, "trajectory.gsd")
+    metadata_path = os.path.join(out, "configuration.npz")
 
     new_barcode = md.check_barcode(barcode, data, config_path)
     do_fire = new_barcode or bool(ptc.force_fire) or not os.path.exists(calib_traj_path)
 
-    for path in [lattice_init_path, traj_gsd_path]:
-        if os.path.exists(path):
-            os.remove(path)
+    if bool(ptc.production_overwrite):
+        _remove_old_trajectories(out)
 
-    # ── II. Build initial frame ───────────────────────────────────────────
     device = md.get_device(int(ptc.notice_level))
-    simulation = hoomd.Simulation(device=device, seed=int(ptc.seed))
+    fire_simulation = hoomd.Simulation(device=device, seed=int(ptc.seed))
 
     if bool(ptc.blender):
         obj_path = os.path.join(out, f"sphere_R{ptc.nucleus_radius}.obj")
@@ -166,19 +321,15 @@ def run(config_path: str, outdir: str = None):
 
     frame, cen_ids, telo_ids, rdna_ids, spb_idx, l_poly = build.set_chromosomes(
         protocol=ptc,
-        npz_path=os.path.join(out, "configuration.npz"),
+        npz_path=metadata_path,
     )
     n_particles = frame.particles.N
+    _write_lattice_frame(frame, lattice_init_path)
 
-    with gsd.hoomd.open(name=lattice_init_path, mode="x") as f:
-        f.append(frame)
-
-    # ── III. Particle filters ─────────────────────────────────────────────
     group_all = hoomd.filter.All()
     group_spb = hoomd.filter.Tags([int(spb_idx)])
     group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
 
-    # ── IV. Forces ────────────────────────────────────────────────────────
     fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(ptc)
     wall_force = _make_wall_force(ptc)
     custom_fields = _make_custom_fields(ptc)
@@ -190,106 +341,42 @@ def run(config_path: str, outdir: str = None):
     full_forces = [fene_bonds, harmonic_bonds, harmonic_angles, pair_full, wall_force] + custom_fields
 
     thermo = hoomd.md.compute.ThermodynamicQuantities(filter=group_mobile)
-    simulation.operations.computes.append(thermo)
+    fire_simulation.operations.computes.append(thermo)
 
-    # ── V. Staged FIRE calibration ────────────────────────────────────────
-    if not do_fire and os.path.exists(calib_traj_path):
-        print("Calibration already done — loading last frame.")
-        simulation.create_state_from_gsd(calib_traj_path)
-    else:
-        if os.path.exists(calib_traj_path):
-            os.remove(calib_traj_path)
-        simulation.create_state_from_gsd(lattice_init_path)
+    _run_fire_if_needed(
+        simulation=fire_simulation,
+        ptc=ptc,
+        calib_traj_path=calib_traj_path,
+        lattice_init_path=lattice_init_path,
+        group_all=group_all,
+        thermo=thermo,
+        core_forces=core_forces,
+        full_forces=full_forces,
+        n_particles=n_particles,
+        spb_idx=spb_idx,
+        do_fire=do_fire,
+    )
 
-        def make_fire_writer(mode: str):
-            """Create a fresh GSD writer for one FIRE stage.
-
-            HOOMD writers cannot safely be reused after they have been
-            attached/detached from a simulation. The first FIRE stage creates
-            the calibration trajectory; the second appends to it.
-            """
-            return hoomd.write.GSD(
-                filename=calib_traj_path,
-                trigger=hoomd.trigger.Periodic(int(ptc.fire_dump_period)),
-                dynamic=["property"],
-                filter=group_all,
-                mode=mode,
-            )
-
-        build.fire_calibration(
-            simulation=simulation,
-            ptc=ptc,
-            gsd_writer=make_fire_writer("xb"),
-            n_particles=n_particles,
-            thermo=thermo,
-            forces=core_forces,
-            spb_idx=spb_idx,
-            n_blocks=int(ptc.n_fire_core_blocks),
-            n_steps=int(ptc.n_fire_steps),
-            label="FIRE core-WCA",
-        )
-
-        build.fire_calibration(
-            simulation=simulation,
-            ptc=ptc,
-            gsd_writer=make_fire_writer("ab"),
-            n_particles=n_particles,
-            thermo=thermo,
-            forces=full_forces,
-            spb_idx=spb_idx,
-            n_blocks=int(ptc.n_fire_full_blocks),
-            n_steps=int(ptc.n_fire_steps),
-            label="FIRE full",
-        )
-
-    simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
-
-    # ── VI. Production run ────────────────────────────────────────────────
     if int(ptc.n_run_steps) <= 0:
         print("n_run_steps = 0 — skipping production run.")
         return
 
-    langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
-    _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
+    _print_run_time_metadata(ptc)
 
-    run_integrator = hoomd.md.Integrator(
-        dt=float(ptc.dt_langevin),
-        methods=[langevin],
-        forces=full_forces,
-    )
-    simulation.operations.integrator = run_integrator
+    produced = []
+    for rep_idx in range(int(ptc.production_replicates)):
+        produced.append(
+            _run_one_production(
+                device=device,
+                ptc=ptc,
+                calib_traj_path=calib_traj_path,
+                spb_idx=spb_idx,
+                rep_idx=rep_idx,
+                outdir=out,
+            )
+        )
 
-    update_every = min(5000, max(1, int(ptc.n_run_steps)))
-    print_action = custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every)
-    print_updater = hoomd.update.CustomUpdater(action=print_action, trigger=update_every)
-    simulation.operations.updaters.append(print_updater)
+    print(f"[run] completed {len(produced)} production trajectory file(s) in {out}")
 
-    gsd_writer = hoomd.write.GSD(
-        filename=traj_gsd_path,
-        trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
-        dynamic=["property"],
-        filter=group_all,
-        mode="xb",
-    )
-    simulation.operations.writers.append(gsd_writer)
-
-    reduced_time = float(ptc.dt_langevin) * int(ptc.n_run_steps)
-    inertial_tau = md.get_tau_inertial(
-        float(ptc.bead_length),
-        float(ptc.bead_mass),
-        float(ptc.temp),
-        float(ptc.lj_mass),
-        float(ptc.lj_sigma),
-        float(ptc.lj_kt),
-    )
-    print(f"reduced time = {reduced_time:.3g} tau | dt = {ptc.dt_langevin} tau")
-    print(f"metadata inertial tau = {inertial_tau:.3e} s (not a calibrated chromatin clock)")
-    if float(ptc.seconds_per_tau) > 0.0:
-        t_sim = md.get_total_simu_time(float(ptc.seconds_per_tau), float(ptc.dt_langevin), int(ptc.n_run_steps))
-        print(f"MSD-calibrated time = {t_sim:.3e} s using seconds_per_tau={ptc.seconds_per_tau}")
-    else:
-        print("physical contact times disabled: set seconds_per_tau after MSD calibration")
-
-    simulation.run(int(ptc.n_run_steps))
-    time.sleep(1)
-    print("Simulation done.")
+    if bool(ptc.hic_enable):
+        hic.make_hic_from_directory(out)

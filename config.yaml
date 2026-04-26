@@ -14,32 +14,20 @@ bin_size:              5000      # 5 kb / genomic bead
 nucleus_radius:        20.0      # sigma; with bead_length=50 nm → R≈1 µm
 spb_wall_fraction:     0.95      # SPB fixed close to the -X nuclear pole
 rabl_cen_shell:        5.0       # centromere initial sites sampled near SPB
-blender:               true     # set true only if Blender is installed
+blender:               true
 notice_level:          2
 
 # ─── Nucleolus geometry ───────────────────────────────────────────────────────
-# Auto mode scales a clipped ellipsoid until the DISCRETE lattice fraction is
-# close to nucleolus_target_fraction. This avoids the common trap where the
-# analytic ellipsoid volume says 1/3 but clipping by the nuclear sphere gives a
-# much smaller real compartment.
 nucleolus_auto_axes:        true
-nucleolus_target_fraction:  0.30       # target |S_nuc| / |S_nucleus|, discrete
-nucleolus_center_fraction:  0.55       # x0 = fraction * R, anti-SPB side
-nucleolus_axis_ratio:       [1.15, 1.0, 0.9]  # mild crescent/ellipsoid anisotropy
-
-# Used only when nucleolus_auto_axes=false.
+nucleolus_target_fraction:  0.30
+nucleolus_center_fraction:  0.55
+nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
 nucleolus_a:                14.0
 nucleolus_b:                14.0
 nucleolus_c:                14.0
-
-# Safety margin for lattice placement. If this fails, the model should abort,
-# not silently generate membrane belts / Saturn rings.
 nucleolus_pack_margin:      1.15
 
 # ─── Non-genomic nucleolar scaffold ───────────────────────────────────────────
-# "auto" sets the number to roughly occupancy * |S_nuc| minus chrXII rDNA beads.
-# These beads are type nuc_scaffold, not rdna. They are not genomic and must be
-# excluded from Hi-C using n_chrom/scaffold_ids in configuration.npz.
 nucleolar_scaffold_count:      auto
 nucleolar_scaffold_occupancy:  0.15
 
@@ -55,7 +43,7 @@ rabl_lateral_bias:    0.6
 lj_epsilon:  1.0
 lj_sigma:    1.0
 lj_mass:     1.0
-lj_r_cut:    1.122462048309373   # 2^(1/6) sigma
+lj_r_cut:    1.122462048309373
 lj_kt:       1.0
 
 # ─── Backbone and landmarks ───────────────────────────────────────────────────
@@ -64,38 +52,27 @@ r0_fene:       1.5
 k_cen_spb:    40.0
 r0_cen_spb:    1.0
 k_angle:       2.0
-r0_angle:    180.0               # degrees; converted to radians
+r0_angle:    180.0
 
 # ─── Nucleolar phase interactions ─────────────────────────────────────────────
-# These act among rdna/nuc_scaffold beads. Keep modest in V1: the shape should
-# mainly come from the soft field + confinement, not from a collapsing LJ droplet.
 epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
-
-# Weak surface affinity between normal chromatin and nucleolar material.
 epsilon_chromatin_nucleolus:   0.35
 r_cut_chromatin_nucleolus:     1.6
-
-# Soft restoring field outside the ellipsoid, applied to rdna + nuc_scaffold.
 nucleolar_field_k:             20.0
 
 # ─── Telomere peripheral tendency ─────────────────────────────────────────────
-# Weak outward field only when telomeres drift too far inward. This creates a
-# peripheral tendency without meiotic-style hard anchoring.
 telomere_peripheral_k:              0.25
 telomere_target_radius_fraction:    0.88
 
 # ─── Physical metadata ────────────────────────────────────────────────────────
-# The simulation is in reduced units. Do not interpret contact lifetimes in
-# seconds until seconds_per_tau has been calibrated from experimental MSD.
 temp:             300
-bead_length:      5.0e-8       # 50 nm / bead at 5 kb
-bead_mass:        5.0e-9       # metadata only, not the calibrated chromatin clock
+bead_length:      5.0e-8
+bead_mass:        5.0e-9
 langevin_gamma:   1.0
-seconds_per_tau:  0.0          # set after MSD calibration; 0 disables physical time report
+seconds_per_tau:  0.0
 
 # ─── FIRE calibration ─────────────────────────────────────────────────────────
-# Staged FIRE: first WCA-only core relaxation, then full nucleolar attractions.
 dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
@@ -106,6 +83,30 @@ n_fire_steps:          1000
 fire_dump_period:      2000
 
 # ─── Production run ───────────────────────────────────────────────────────────
-dt_langevin:      0.005
-n_run_steps:      100000
-run_dump_period:  1000
+dt_langevin:           0.005
+n_run_steps:           100000
+run_dump_period:       1000
+production_replicates: 10
+production_seed_offset: 1
+production_seed_stride: 1
+production_overwrite:  true
+
+# ─── Synthetic Hi-C map ───────────────────────────────────────────────────────
+# The Hi-C command now aggregates all trajectory_*.gsd files inside the barcode
+# directory. Only genomic chromatin beads are included; nuc_scaffold and SPB
+# are excluded using n_chrom from configuration.npz.
+hic_enable: true
+hic_contact_model: binary        # binary or gaussian
+hic_contact_radius: 2.0          # sigma units
+hic_gaussian_sigma: 1.0          # used only when hic_contact_model=gaussian
+hic_frame_start: 0
+hic_frame_stop: null
+hic_frame_stride: 1
+hic_ignore_diagonal: true
+hic_ignore_neighbors: 1
+hic_normalize: probability       # counts or probability
+hic_output_prefix: hic
+hic_block_size: 512
+hic_plot_enable: true
+hic_plot_dpi: 300
+hic_plot_formats: [png, pdf]

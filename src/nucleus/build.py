@@ -721,6 +721,7 @@ def set_chromosomes(protocol, npz_path=None):
             npz_path,
             typeid=ptypeid,
             chr_id=chr_id,
+            bin_size=np.int32(bin_size),
             l_poly=np.array(l_poly, dtype=np.int32),
             cen_ids=cen_ids,
             telo_ids=telo_ids,

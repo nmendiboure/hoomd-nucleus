@@ -1,10 +1,11 @@
 from docopt import docopt
 
+import nucleus.hic as hic
 import nucleus.run as run
 
 
 class AbstractCommand:
-    """Base class for the commands"""
+    """Base class for CLI subcommands."""
 
     def __init__(self, command_args, global_args):
         self.args = docopt(self.__doc__, argv=command_args)
@@ -22,13 +23,30 @@ class Run(AbstractCommand):
         run -i INPUT [-o OUTPUT]
 
     Arguments:
-
-        -i INPUT, --input INPUT                 Path to YAML configuration input file.
+        -i INPUT, --input INPUT      Path to YAML configuration input file.
 
     Options:
-
-        -o OUTDIR, --output OUTPUT              Path to the output directory
+        -o OUTPUT, --output OUTPUT   Path to the output directory.
     """
 
     def execute(self):
-        run.run(config_path=self.args["--input"], outdir=self.args["--output"])
+        run.run(
+            config_path=self.args["--input"],
+            outdir=self.args["--output"],
+        )
+
+
+class Hic(AbstractCommand):
+    """
+    Generate an aggregated synthetic Hi-C map from one barcode simulation directory.
+
+    Usage:
+        hic -i INPUT
+
+    Arguments:
+        -i INPUT, --input INPUT      Barcode directory containing configuration.npz
+                                    and trajectory_*.gsd files.
+    """
+
+    def execute(self):
+        hic.make_hic_from_directory(self.args["--input"])
