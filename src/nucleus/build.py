@@ -1,5 +1,5 @@
 """
-V1 yeast nucleus initial configuration builder.
+yeast nucleus initial configuration builder.
 
 Design goals
 ------------
@@ -698,7 +698,7 @@ def set_chromosomes(protocol, npz_path=None):
     nuc_occupancy = n_inside / max(1, len(s_nuc))
 
     print()
-    print(f"  V1 yeast nucleus | {gn.N_CHR} chromosomes | bin_size = {bin_size} bp/bead")
+    print(f"  yeast nucleus | {gn.N_CHR} chromosomes | bin_size = {bin_size} bp/bead")
     print(f"  genomic chromatin: {n_chrom} beads | nucleolar scaffold: {n_scaffold} | SPB: 1")
     print(f"  total particles: {n_total}")
     print(f"  nucleus: R = {R:.2f} sigma | box = {box:.2f} sigma | lattice sites = {n_sites}")

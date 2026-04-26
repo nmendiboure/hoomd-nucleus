@@ -10,7 +10,7 @@ import yaml
 
 
 class Protocol:
-    """YAML-backed configuration object for the V1 yeast nucleus model."""
+    """YAML-backed configuration object for the yeast nucleus model."""
 
     def __init__(self, path: str):
         # Geometry / genome

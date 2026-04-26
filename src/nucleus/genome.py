@@ -1,8 +1,8 @@
 """
-S. cerevisiae R64-4-1 genome reference data for the V1 yeast nucleus model.
+S. cerevisiae R64-4-1 genome reference data for the yeast nucleus model.
 
 The model represents one effective haploid genome in G2/M. Sister chromatids
-are not explicit in V1: their average effect should be absorbed by coarse-grain
+are not explicit : their average effect should be absorbed by coarse-grain
 polymer stiffness / transient SMC loops in later model versions.
 """
 
@@ -59,7 +59,7 @@ CEN_POS_BP = [
 # rDNA locus on chr XII (0-indexed = 11)
 # ---------------------------------------------------------------------------
 # The reference sequence only contains one annotated rDNA unit, whereas the
-# biological rDNA array contains many tandem copies. In this V1 coarse-grain
+# biological rDNA array contains many tandem copies. In this coarse-grain
 # model, the chr XII right-arm beads from RDNA_START_BP onward are the genomic
 # rDNA chain visible to Hi-C. Additional nucleolar material is represented by
 # non-genomic "nuc_scaffold" beads, not by extra genomic rDNA copies.

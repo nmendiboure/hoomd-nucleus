@@ -1,4 +1,4 @@
-# hoomd-nucleus V1 — robust mitotic S. cerevisiae nucleus at 5 kb/bead
+# hoomd-nucleus — robust mitotic S. cerevisiae nucleus at 5 kb/bead
 # Goal: reproduce first-order yeast Hi-C structure without overfitting.
 # Model choices:
 #   - one effective haploid genome, no explicit sister chromatids
@@ -6,7 +6,6 @@
 #   - telomeres weakly enriched near the periphery, not pinned
 #   - chr XII rDNA inside a clipped anti-SPB nucleolar compartment
 #   - non-genomic nucleolar scaffold beads excluded from Hi-C
-#   - no SMC loops in V1; add later only if the baseline Hi-C lacks cis compaction
 #
 # Sections marked [tunable] expose the ~15 knobs that actually shape the model.
 # Sections marked [reduced units] / [metadata] are kept fixed unless you are
