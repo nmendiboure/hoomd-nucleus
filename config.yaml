@@ -41,7 +41,7 @@ nucleolus_pack_margin:      1.15
 # These beads are type nuc_scaffold, not rdna. They are not genomic and must be
 # excluded from Hi-C using n_chrom/scaffold_ids in configuration.npz.
 nucleolar_scaffold_count:      auto
-nucleolar_scaffold_occupancy:  0.28
+nucleolar_scaffold_occupancy:  0.15
 
 # ─── Initialisation controls ──────────────────────────────────────────────────
 init_jitter:          0.04
