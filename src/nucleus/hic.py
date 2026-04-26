@@ -1,15 +1,18 @@
 """
 Synthetic Hi-C generation from one or many HOOMD/GSD trajectories.
 
-The contact kernel is a truncated Gaussian
+Fast version.
+
+The default contact computation uses a sparse neighbour search (scipy.cKDTree)
+instead of all-vs-all bead distances. This is much faster when the contact
+radius is small compared with the nuclear diameter.
+
+The contact kernel is a truncated Gaussian:
     K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
          = 0                         otherwise
-This produces smoother maps than a binary cutoff and is well suited to the
-sparse contact statistics of yeast, where chromosome XII tends to dominate.
 
 Only genomic chromatin beads contribute. Non-genomic nucleolar scaffold
-particles and the SPB are excluded by using n_chrom from the saved
-configuration.npz metadata.
+particles and the SPB are excluded by using n_chrom from configuration.npz.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import time
 from typing import Iterable
 
 import gsd.hoomd
@@ -26,6 +30,13 @@ import numpy as np
 import nucleus.genome as gn
 import nucleus.protocol as protocol
 
+try:
+    from scipy.spatial import cKDTree
+    _HAS_SCIPY = True
+except Exception:  # pragma: no cover - depends on the user's environment
+    cKDTree = None
+    _HAS_SCIPY = False
+
 
 _CHR_NAMES = [
     "I", "II", "III", "IV", "V", "VI", "VII", "VIII",
@@ -33,6 +44,7 @@ _CHR_NAMES = [
 ]
 
 _COMMON_BIN_SIZES = [500, 1000, 2000, 2500, 5000, 10000, 20000, 25000, 50000, 100000]
+_VALID_ALGORITHMS = {"auto", "sparse", "dense"}
 
 
 # ---------------------------------------------------------------------------
@@ -56,8 +68,11 @@ def _validate_contact_options(
     ignore_neighbors: int,
     normalize: str,
     block_size: int,
+    algorithm: str,
+    max_frames_per_trajectory,
 ):
     normalize = str(normalize).lower()
+    algorithm = str(algorithm).lower()
 
     if float(contact_radius) <= 0.0:
         raise ValueError("hic_contact_radius must be > 0")
@@ -75,7 +90,12 @@ def _validate_contact_options(
         raise ValueError("hic_normalize must be 'counts' or 'probability'")
     if int(block_size) <= 0:
         raise ValueError("hic_block_size must be > 0")
-    return normalize
+    if algorithm not in _VALID_ALGORITHMS:
+        raise ValueError(f"hic_algorithm must be one of {sorted(_VALID_ALGORITHMS)}, got {algorithm!r}")
+    if max_frames_per_trajectory is not None and int(max_frames_per_trajectory) <= 0:
+        raise ValueError("hic_max_frames_per_trajectory must be null or > 0")
+
+    return normalize, algorithm, _normalise_optional_int(max_frames_per_trajectory)
 
 
 def _load_metadata(metadata_path: str, bin_size=None):
@@ -132,13 +152,22 @@ def _infer_bin_size(l_poly: np.ndarray) -> int:
     )
 
 
-def _frame_indices(n_frames: int, start: int, stop, stride: int) -> list[int]:
+def _frame_indices(n_frames: int, start: int, stop, stride: int, max_frames=None) -> list[int]:
     stop = n_frames if stop is None else min(int(stop), n_frames)
     indices = list(range(int(start), stop, int(stride)))
     if not indices:
         raise ValueError(
             f"No trajectory frames selected: n_frames={n_frames}, start={start}, stop={stop}, stride={stride}"
         )
+
+    max_frames = _normalise_optional_int(max_frames)
+    if max_frames is not None and len(indices) > max_frames:
+        # Deterministic uniform subsampling over the selected interval. This keeps
+        # the selected frames spread across the trajectory instead of taking only
+        # the earliest frames.
+        pick = np.linspace(0, len(indices) - 1, int(max_frames), dtype=int)
+        indices = [indices[int(i)] for i in pick]
+
     return indices
 
 
@@ -186,13 +215,26 @@ def _find_trajectory_files(sim_dir: str) -> list[str]:
 # Contact computation
 # ---------------------------------------------------------------------------
 
-def _accumulate_frame_contacts(
+def _resolve_algorithm(algorithm: str) -> str:
+    algorithm = str(algorithm).lower()
+    if algorithm == "auto":
+        return "sparse" if _HAS_SCIPY else "dense"
+    if algorithm == "sparse" and not _HAS_SCIPY:
+        raise RuntimeError(
+            "hic_algorithm='sparse' requires scipy.spatial.cKDTree, but scipy is not available. "
+            "Install scipy or use hic_algorithm='dense'."
+        )
+    return algorithm
+
+
+def _accumulate_frame_contacts_dense(
     acc: np.ndarray,
     pos: np.ndarray,
     contact_radius: float,
     gaussian_sigma: float,
     block_size: int,
 ):
+    """Dense all-vs-all contact accumulation kept as a compatibility fallback."""
     n = pos.shape[0]
     r2_cut = float(contact_radius) ** 2
     inv_two_sigma2 = 1.0 / (2.0 * float(gaussian_sigma) ** 2)
@@ -216,6 +258,81 @@ def _accumulate_frame_contacts(
                 acc[i0:i1, j0:j1] += values
                 acc[j0:j1, i0:i1] += values.T
 
+    return n * (n + 1) // 2
+
+
+def _query_pairs(tree, radius: float) -> np.ndarray:
+    """Compatibility wrapper for scipy versions with/without output_type."""
+    try:
+        pairs = tree.query_pairs(r=float(radius), output_type="ndarray")
+    except TypeError:  # older scipy
+        pairs = np.asarray(list(tree.query_pairs(r=float(radius))), dtype=np.int64)
+    if pairs.size == 0:
+        return np.empty((0, 2), dtype=np.int64)
+    return np.asarray(pairs, dtype=np.int64).reshape((-1, 2))
+
+
+def _accumulate_frame_contacts_sparse(
+    acc: np.ndarray,
+    pos: np.ndarray,
+    contact_radius: float,
+    gaussian_sigma: float,
+    include_diagonal: bool = False,
+):
+    """Sparse contact accumulation using a spatial neighbour search.
+
+    This computes only bead pairs within contact_radius. It is typically much
+    faster than dense accumulation for yeast-scale nuclei because most bead
+    pairs are farther apart than the contact cutoff.
+    """
+    tree = cKDTree(pos)
+    pairs = _query_pairs(tree, radius=float(contact_radius))
+
+    if include_diagonal:
+        idx = np.arange(pos.shape[0])
+        acc[idx, idx] += 1.0
+
+    if len(pairs) == 0:
+        return 0
+
+    i = pairs[:, 0]
+    j = pairs[:, 1]
+    diff = pos[i] - pos[j]
+    d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
+    values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
+
+    # np.add.at is robust to repeated indices and keeps the implementation
+    # simple. query_pairs returns unique i<j pairs, so repeats are uncommon.
+    np.add.at(acc, (i, j), values)
+    np.add.at(acc, (j, i), values)
+    return int(len(pairs))
+
+
+def _accumulate_frame_contacts(
+    acc: np.ndarray,
+    pos: np.ndarray,
+    contact_radius: float,
+    gaussian_sigma: float,
+    block_size: int,
+    algorithm: str,
+    include_diagonal: bool,
+):
+    if algorithm == "sparse":
+        return _accumulate_frame_contacts_sparse(
+            acc=acc,
+            pos=pos,
+            contact_radius=contact_radius,
+            gaussian_sigma=gaussian_sigma,
+            include_diagonal=include_diagonal,
+        )
+    return _accumulate_frame_contacts_dense(
+        acc=acc,
+        pos=pos,
+        contact_radius=contact_radius,
+        gaussian_sigma=gaussian_sigma,
+        block_size=block_size,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Plotting
@@ -231,7 +348,6 @@ def _robust_display_transform(matrix: np.ndarray, normalize: str):
 
     q01 = float(np.quantile(pos, 0.01))
     q05 = float(np.quantile(pos, 0.05))
-    q95 = float(np.quantile(pos, 0.95))
     q995 = float(np.quantile(pos, 0.995))
     ratio = q995 / max(q05, 1.0e-12)
 
@@ -288,7 +404,7 @@ def plot_hic_map(
         interpolation="nearest",
         vmin=vmin,
         vmax=vmax,
-        cmap="magma",
+        cmap="YlOrBr",
     )
     ax.grid(False)
 
@@ -343,12 +459,14 @@ def make_hic_map_from_trajectories(
     plot_enable: bool = True,
     plot_dpi: int = 300,
     plot_formats: Iterable[str] = ("png", "pdf"),
+    algorithm: str = "auto",
+    max_frames_per_trajectory=None,
 ):
     if not trajectory_paths:
         raise ValueError("trajectory_paths is empty")
 
     frame_stop = _normalise_optional_int(frame_stop)
-    normalize = _validate_contact_options(
+    normalize, algorithm, max_frames_per_trajectory = _validate_contact_options(
         contact_radius=float(contact_radius),
         gaussian_sigma=float(gaussian_sigma),
         frame_start=int(frame_start),
@@ -357,7 +475,10 @@ def make_hic_map_from_trajectories(
         ignore_neighbors=int(ignore_neighbors),
         normalize=normalize,
         block_size=int(block_size),
+        algorithm=algorithm,
+        max_frames_per_trajectory=max_frames_per_trajectory,
     )
+    algorithm_used = _resolve_algorithm(algorithm)
 
     os.makedirs(outdir, exist_ok=True)
 
@@ -373,27 +494,46 @@ def make_hic_map_from_trajectories(
 
     contact_sum = np.zeros((n_chrom, n_chrom), dtype=np.float64)
     total_frames = 0
+    total_pairs = 0
     frames_per_trajectory = []
+    selected_frame_indices = []
 
     print(
         f"[hic] building aggregated gaussian Hi-C from {len(trajectory_paths)} trajectory file(s), "
         f"n_chrom={n_chrom}, r_cut={float(contact_radius):g} sigma, "
-        f"sigma_g={float(gaussian_sigma):g} sigma"
+        f"sigma_g={float(gaussian_sigma):g} sigma, algorithm={algorithm_used}"
     )
+    if algorithm == "auto" and algorithm_used == "dense":
+        print("[hic] scipy not available -> falling back to dense all-vs-all distances")
+    if max_frames_per_trajectory is not None:
+        print(f"[hic] limiting to at most {int(max_frames_per_trajectory)} frame(s) per trajectory")
+
+    t0_all = time.time()
+    include_diagonal = not bool(ignore_diagonal)
 
     for traj_idx, trajectory_path in enumerate(trajectory_paths):
         if not os.path.exists(trajectory_path):
             raise FileNotFoundError(f"Missing trajectory file: {trajectory_path}")
+
         with gsd.hoomd.open(name=trajectory_path, mode="r") as traj:
             indices = _frame_indices(
                 n_frames=len(traj),
                 start=int(frame_start),
                 stop=frame_stop,
                 stride=int(frame_stride),
+                max_frames=max_frames_per_trajectory,
             )
             frames_per_trajectory.append(len(indices))
-            print(f"[hic] trajectory {traj_idx + 1}/{len(trajectory_paths)} -> {os.path.basename(trajectory_path)} | {len(indices)} frame(s)")
-            for frame_idx in indices:
+            selected_frame_indices.append(indices)
+
+            print(
+                f"[hic] trajectory {traj_idx + 1}/{len(trajectory_paths)} -> "
+                f"{os.path.basename(trajectory_path)} | {len(indices)} selected frame(s) / {len(traj)} total"
+            )
+
+            t0 = time.time()
+            pairs_this_traj = 0
+            for k, frame_idx in enumerate(indices, start=1):
                 frame = traj[frame_idx]
                 if frame.particles.N < n_chrom:
                     raise ValueError(
@@ -401,13 +541,23 @@ def make_hic_map_from_trajectories(
                         f"but metadata expects at least {n_chrom} genomic beads"
                     )
                 pos = np.asarray(frame.particles.position[:n_chrom], dtype=np.float32)
-                _accumulate_frame_contacts(
+                n_pairs = _accumulate_frame_contacts(
                     acc=contact_sum,
                     pos=pos,
                     contact_radius=float(contact_radius),
                     gaussian_sigma=float(gaussian_sigma),
                     block_size=int(block_size),
+                    algorithm=algorithm_used,
+                    include_diagonal=include_diagonal,
                 )
+                pairs_this_traj += int(n_pairs)
+
+                if k % 50 == 0 or k == len(indices):
+                    elapsed = time.time() - t0
+                    fps = k / max(elapsed, 1.0e-12)
+                    print(f"[hic]   frames {k:>5}/{len(indices)} | {fps:6.1f} frame/s", flush=True)
+
+            total_pairs += pairs_this_traj
             total_frames += len(indices)
 
     _zero_polymer_neighbourhood(
@@ -444,6 +594,8 @@ def make_hic_map_from_trajectories(
         normalize=np.array(normalize),
         ignore_diagonal=np.bool_(ignore_diagonal),
         ignore_neighbors=np.int32(ignore_neighbors),
+        algorithm=np.array(algorithm_used),
+        max_frames_per_trajectory=np.array(max_frames_per_trajectory if max_frames_per_trajectory is not None else -1),
     )
     _write_bins_tsv(bins_path, chr_id=chr_id, typeid=typeid, bin_size=bin_size)
 
@@ -472,15 +624,20 @@ def make_hic_map_from_trajectories(
         "n_frames": total_frames,
         "n_trajectories": len(trajectory_paths),
         "frames_per_trajectory": frames_per_trajectory,
+        "selected_frame_indices": selected_frame_indices,
         "frame_start": int(frame_start),
         "frame_stop": frame_stop,
         "frame_stride": int(frame_stride),
+        "max_frames_per_trajectory": max_frames_per_trajectory,
         "contact_radius": float(contact_radius),
         "gaussian_sigma": float(gaussian_sigma),
         "ignore_diagonal": bool(ignore_diagonal),
         "ignore_neighbors": int(ignore_neighbors),
         "normalize": normalize,
         "block_size": int(block_size),
+        "algorithm": algorithm_used,
+        "total_neighbor_pairs_before_polymer_mask": int(total_pairs),
+        "wall_time_seconds": float(time.time() - t0_all),
     }
     with open(json_path, "w") as f:
         json.dump(info, f, indent=2)
@@ -489,6 +646,7 @@ def make_hic_map_from_trajectories(
     print(f"[hic] saved bins:   {bins_path}")
     for path in plot_paths:
         print(f"[hic] saved plot:   {path}")
+    print(f"[hic] done in {time.time() - t0_all:.1f}s")
     return npz_path, bins_path, json_path, plot_paths
 
 
@@ -521,6 +679,8 @@ def make_hic_from_directory(sim_dir: str):
             plot_enable=bool(ptc.hic_plot_enable),
             plot_dpi=int(ptc.hic_plot_dpi),
             plot_formats=ptc.hic_plot_formats,
+            algorithm=getattr(ptc, "hic_algorithm", "auto"),
+            max_frames_per_trajectory=getattr(ptc, "hic_max_frames_per_trajectory", None),
         )
 
     return make_hic_map_from_trajectories(
