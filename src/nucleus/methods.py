@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
@@ -11,21 +13,17 @@ import hoomd
 # ---------------------------------------------------------------------------
 
 def check_barcode(barcode: str, data: str, config_path: str) -> bool:
-    """Return True if a new FIRE calibration is needed (new or changed config)."""
+    """Return True if a new FIRE calibration is needed."""
     barcode_dir = os.path.join(data, barcode)
 
     if os.path.exists(barcode_dir):
-        last_barcode = os.path.basename(barcode_dir)
-        if last_barcode != barcode:
-            os.makedirs(barcode_dir)
-            shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
-            open(os.path.join(barcode_dir, barcode), "w").close()
-            print(f"Config changed — new FIRE calibration needed.")
-            return True
-        print(f"Barcode {barcode} matches — skipping FIRE.")
+        print(f"Barcode {barcode} matches — existing directory found.")
+        cfg_copy = os.path.join(barcode_dir, "config.yaml")
+        if not os.path.exists(cfg_copy):
+            shutil.copy(config_path, cfg_copy)
         return False
 
-    os.makedirs(barcode_dir)
+    os.makedirs(barcode_dir, exist_ok=False)
     shutil.copy(config_path, os.path.join(barcode_dir, "config.yaml"))
     open(os.path.join(barcode_dir, barcode), "w").close()
     print(f"New barcode {barcode} — FIRE calibration needed.")
@@ -42,23 +40,37 @@ def get_device(notice_level: int = 2):
         print("Running on CPU")
     return device
 
+
 # ---------------------------------------------------------------------------
-# Physical units
+# Physical / reduced time reporting
 # ---------------------------------------------------------------------------
 
+def get_tau_inertial(bead_length: float, bead_mass: float, T: float,
+                     lj_mass: float = 1.0, lj_sigma: float = 1.0,
+                     lj_kt: float = 1.0) -> float:
+    """
+    Inertial LJ time unit in seconds.
+
+    This is useful as metadata, but it should not be treated as a calibrated
+    chromatin clock. For biological contact lifetimes, calibrate reduced time
+    against an experimental locus MSD and set seconds_per_tau in config.yaml.
+    """
+    kB = 1.380649e-23
+    s = bead_length * lj_sigma
+    m = bead_mass * lj_mass
+    e = kB * T * lj_kt
+    return ((m * s * s) / e) ** 0.5
+
+
+def get_total_simu_time(seconds_per_tau: float, dt: float, n_steps: int) -> float:
+    return seconds_per_tau * dt * n_steps
+
+
+# Backward-compatible name used by older run.py versions.
 def get_tau(bead_length: float, bead_mass: float, T: float,
             lj_mass: float = 1.0, lj_sigma: float = 1.0,
             lj_kt: float = 1.0) -> float:
-    """Physical time unit (seconds) of one LJ time step."""
-    kB = 1.38e-23
-    s  = bead_length * lj_sigma
-    m  = bead_mass  * lj_mass
-    e  = kB * T * lj_kt
-    return round(((m * s**2) / e) ** 0.5, 6)
-
-
-def get_total_simu_time(tau: float, dt: float, n_steps: int) -> float:
-    return tau * dt * n_steps
+    return round(get_tau_inertial(bead_length, bead_mass, T, lj_mass, lj_sigma, lj_kt), 6)
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +92,10 @@ def make_blender_sphere(radius: float, path: str):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
     bpy.ops.mesh.primitive_uv_sphere_add(
-        segments=256, ring_count=128, radius=radius, location=(0, 0, 0)
+        segments=256,
+        ring_count=128,
+        radius=radius,
+        location=(0, 0, 0),
     )
     bpy.context.view_layer.objects.active = bpy.context.object
     bpy.context.object.select_set(True)

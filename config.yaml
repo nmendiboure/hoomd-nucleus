@@ -1,95 +1,111 @@
+# hoomd-nucleus V1 — robust mitotic S. cerevisiae nucleus at 5 kb/bead
+# Goal: reproduce first-order yeast Hi-C structure without overfitting.
+# Model choices:
+#   - one effective haploid genome, no explicit sister chromatids
+#   - Rabl configuration: centromeres tethered to SPB
+#   - telomeres weakly enriched near the periphery, not pinned
+#   - chr XII rDNA inside a clipped anti-SPB nucleolar compartment
+#   - non-genomic nucleolar scaffold beads excluded from Hi-C
+#   - no SMC loops in V1; add later only if the baseline Hi-C lacks cis compaction
+
 # ─── Geometry / genome ────────────────────────────────────────────────────────
 seed:                  42
-bin_size:              5000   # genomic resolution (bp / bead)
-nucleus_radius:        20.0   # nuclear radius (sigma; 1 sigma ≈ 50 nm → R ≈ 1 µm)
-spb_wall_fraction:     0.95   # SPB position along −X axis, as fraction of R
-rabl_cen_shell:        5.0    # centromeres seeded within this ball around SPB
-blender:               true   # generate OBJ sphere mesh for Blender / OVITO
+bin_size:              5000      # 5 kb / genomic bead
+nucleus_radius:        20.0      # sigma; with bead_length=50 nm → R≈1 µm
+spb_wall_fraction:     0.95      # SPB fixed close to the -X nuclear pole
+rabl_cen_shell:        5.0       # centromere initial sites sampled near SPB
+blender:               false     # set true only if Blender is installed
 notice_level:          2
 
-# ─── Nucleolar region (anti-SPB ellipsoid) ────────────────────────────────────
-# Geometric region used to (a) place chr XII rDNA at init via deterministic
-# snake fill, (b) place EXTRA rDNA beads (non-genomic copies) to give the
-# compartment its biological volume, (c) keep other chromosomes out,
-# (d) anchor the soft restoring field. NOT a hard wall — clipped by the
-# spherical envelope.
-# Membership: q(p) = ((x-x0)/a)^2 + ((y-y0)/b)^2 + ((z-z0)/c)^2  with q < 1.
-nucleolus_center_fraction: 0.55   # x0 = frac * R, y0 = z0 = 0
-nucleolus_a:              14.0    # half-axis along X (anti-SPB)
-nucleolus_b:              14.0    # half-axis along Y
-nucleolus_c:              14.0    # half-axis along Z
+# ─── Nucleolus geometry ───────────────────────────────────────────────────────
+# Auto mode scales a clipped ellipsoid until the DISCRETE lattice fraction is
+# close to nucleolus_target_fraction. This avoids the common trap where the
+# analytic ellipsoid volume says 1/3 but clipping by the nuclear sphere gives a
+# much smaller real compartment.
+nucleolus_auto_axes:        true
+nucleolus_target_fraction:  0.30       # target |S_nuc| / |S_nucleus|, discrete
+nucleolus_center_fraction:  0.55       # x0 = fraction * R, anti-SPB side
+nucleolus_axis_ratio:       [1.15, 1.0, 0.9]  # mild crescent/ellipsoid anisotropy
 
-# Number of EXTRA rDNA beads (non-genomic copies) dropped into S_nuc at init.
-# Biologically these represent the ~150 tandem rDNA repeats that the linear
-# chr XII chain cannot encode at homogeneous resolution. They share the same
-# bead type as chain rDNA (same interactions, same field), but carry no
-# chr_id → they are excluded from Hi-C by index (idx ≥ n_chrom). 0 disables.
-n_rdna_extra: 2000
+# Used only when nucleolus_auto_axes=false.
+nucleolus_a:                14.0
+nucleolus_b:                14.0
+nucleolus_c:                14.0
 
-# Pre-flight margin: S_nuc must fit ≥ margin × (n_rdna_chain + n_rdna_extra),
-# S_out must fit ≥ margin × n_non_rdna_beads, else the build aborts.
-nucleolus_pack_margin: 1.3
+# Safety margin for lattice placement. If this fails, the model should abort,
+# not silently generate membrane belts / Saturn rings.
+nucleolus_pack_margin:      1.15
 
-# ─── WCA repulsion (purely repulsive LJ, r_cut = 2^(1/6) sigma) ───────────────
+# ─── Non-genomic nucleolar scaffold ───────────────────────────────────────────
+# "auto" sets the number to roughly occupancy * |S_nuc| minus chrXII rDNA beads.
+# These beads are type nuc_scaffold, not rdna. They are not genomic and must be
+# excluded from Hi-C using n_chrom/scaffold_ids in configuration.npz.
+nucleolar_scaffold_count:      auto
+nucleolar_scaffold_occupancy:  0.28
+
+# ─── Initialisation controls ──────────────────────────────────────────────────
+init_jitter:          0.04
+saw_bias_strength:    1.0
+saw_bridge_strength:  2.0
+saw_attempts:         96
+rabl_anti_spb_bias:   1.0
+rabl_lateral_bias:    0.6
+
+# ─── WCA repulsion / reduced units ────────────────────────────────────────────
 lj_epsilon:  1.0
 lj_sigma:    1.0
 lj_mass:     1.0
-lj_r_cut:    1.12246           # 2^(1/6) — WCA cutoff
+lj_r_cut:    1.122462048309373   # 2^(1/6) sigma
 lj_kt:       1.0
 
-# ─── FENE backbone bonds (FENEWCA) ────────────────────────────────────────────
-k_fene:   30.0
-r0_fene:   1.5                 # max extension; bond length ≈ 1.0 at init → safe
+# ─── Backbone and landmarks ───────────────────────────────────────────────────
+k_fene:       30.0
+r0_fene:       1.5
+k_cen_spb:    40.0
+r0_cen_spb:    1.0
+k_angle:       2.0
+r0_angle:    180.0               # degrees; converted to radians
 
-# ─── Centromere–SPB tether (harmonic) ─────────────────────────────────────────
-k_cen_spb:   40.0
-r0_cen_spb:   1.0
+# ─── Nucleolar phase interactions ─────────────────────────────────────────────
+# These act among rdna/nuc_scaffold beads. Keep modest in V1: the shape should
+# mainly come from the soft field + confinement, not from a collapsing LJ droplet.
+epsilon_nucleolus:             1.0
+r_cut_nucleolus:               2.5
 
-# ─── Bending rigidity (harmonic angle, equilibrium = 180°) ───────────────────
-k_angle:         2.0
-r0_angle:      180             # degrees; converted to radians in Protocol
+# Weak surface affinity between normal chromatin and nucleolar material.
+epsilon_chromatin_nucleolus:   0.35
+r_cut_chromatin_nucleolus:     1.6
 
-# ─── rDNA self-attraction — SINGLE LEVER for nucleolus size ─────────────────
-# This is the dominant knob for compaction vs. swelling of the nucleolar
-# phase. Competes against the soft confinement field below.
-#   epsilon_rdna ≫ kT (e.g. 3+) → tight droplet, ignores ellipsoid (~15% V)
-#   epsilon_rdna ~ kT  (1.0–1.5) → swollen liquid, fills ellipsoid (~25-35% V)
-#   epsilon_rdna ≪ kT (< 0.5)   → near-ideal gas, field-bound shell (~30%)
-# Default 1.0 = swollen regime, gives a visible compartment near the target
-# volume. Lower it further to fill more aggressively, raise it for a denser
-# but smaller compartment. The genomic chain rDNA stays embedded in the
-# extra-rDNA bath via cross-attraction, even at low epsilon.
-epsilon_rdna:  1.0             #  1.0 = swollen
-r_cut_rdna:    2.5             # > 2^(1/6) to include the LJ minimum
+# Soft restoring field outside the ellipsoid, applied to rdna + nuc_scaffold.
+nucleolar_field_k:             20.0
 
-# ─── Weak dna ↔ rdna cross-attraction ────────────────────────────────────────
-# Allows light contact between non-rDNA chromatin (dna/cen/telo) and the
-# nucleolar surface, without pulling the whole genome inside. Short cutoff
-# → only surface contacts get the well, no long-range pull.
-epsilon_dna_rdna: 0.5
-r_cut_dna_rdna:   1.6
+# ─── Telomere peripheral tendency ─────────────────────────────────────────────
+# Weak outward field only when telomeres drift too far inward. This creates a
+# peripheral tendency without meiotic-style hard anchoring.
+telomere_peripheral_k:              0.25
+telomere_target_radius_fraction:    0.88
 
-# ─── Soft restoring field on ALL rDNA beads (chain + extra) ──────────────────
-# Harmonic potential outside the ellipsoid: U = (k/2) * max(0, q-1)^2.
-# Beads inside (q < 1) feel zero force. Beads outside are pulled back smoothly.
-# Tune against kT = 1: a barrier of ~5 kT at q=1.5 needs k ~= 40. Too weak
-# (k < 5) → beads leak out by Boltzmann. Too strong (k > 200) → may destabilise
-# integration. 20 is a reasonable starting point.
-nucleolar_field_k: 20.0
-
-# ─── Physical parameters ──────────────────────────────────────────────────────
-temp:        300
-bead_length: 5.0e-8            # bead diameter (m); 50 nm
-bead_mass:   5.0e-9            # bead mass (kg)
+# ─── Physical metadata ────────────────────────────────────────────────────────
+# The simulation is in reduced units. Do not interpret contact lifetimes in
+# seconds until seconds_per_tau has been calibrated from experimental MSD.
+temp:             300
+bead_length:      5.0e-8       # 50 nm / bead at 5 kb
+bead_mass:        5.0e-9       # metadata only, not the calibrated chromatin clock
+langevin_gamma:   1.0
+seconds_per_tau:  0.0          # set after MSD calibration; 0 disables physical time report
 
 # ─── FIRE calibration ─────────────────────────────────────────────────────────
-dt_fire:          0.0005
-force_fire:       true         # always redo FIRE when barcode is new
-n_fire_blocks:    100
-n_fire_steps:     1000
-fire_dump_period: 200
+# Staged FIRE: first WCA-only core relaxation, then full nucleolar attractions.
+dt_fire:               0.0005
+force_fire:            true
+fire_tol:              1.0e-2
+fire_max_displacement: 0.05
+n_fire_core_blocks:    80
+n_fire_full_blocks:    40
+n_fire_steps:          1000
+fire_dump_period:      200
 
-# ─── Production run (Langevin) ────────────────────────────────────────────────
-dt_langevin:     0.005
-n_run_steps:     100000
-run_dump_period: 1000          # 1 frame per 1000 steps = 100 frames / run
+# ─── Production run ───────────────────────────────────────────────────────────
+dt_langevin:      0.005
+n_run_steps:      100000
+run_dump_period:  1000

@@ -1,13 +1,14 @@
 """
-S. cerevisiae R64-4-1 genome reference data.
+S. cerevisiae R64-4-1 genome reference data for the V1 yeast nucleus model.
 
-Sources
--------
-Chromosome lengths / centromere positions : SGD R64-4-1
-rDNA locus                                : Petes 1979
-Centromere clustering at SPB (Rabl)       : Jin et al. 1998
-Telomere perinuclear tendency             : Gotta et al. 1996
+The model represents one effective haploid genome in G2/M. Sister chromatids
+are not explicit in V1: their average effect should be absorbed by coarse-grain
+polymer stiffness / transient SMC loops in later model versions.
 """
+
+from __future__ import annotations
+
+import math
 
 import numpy as np
 
@@ -34,7 +35,7 @@ CHR_LENGTHS_BP = [
 ]
 N_CHR = 16
 
-# Centromere midpoint (bp) per chromosome (SGD)
+# Centromere midpoint (bp) per chromosome (SGD / R64 convention)
 CEN_POS_BP = [
     151465,   # I
     238207,   # II
@@ -56,46 +57,56 @@ CEN_POS_BP = [
 
 # ---------------------------------------------------------------------------
 # rDNA locus on chr XII (0-indexed = 11)
-# The reference annotation spans only ~18 kb; the actual tandem array extends
-# to the end of the right arm. We mark all right-arm beads from RDNA_START_BP
-# onward as "rdna". The nucleolus is not modelled as a separate compartment:
-# strong rdna-rdna attraction (epsilon_rdna) self-condenses these beads into
-# a compact body, anchored at the anti-SPB pole by initial placement.
 # ---------------------------------------------------------------------------
-RDNA_CHR_IDX     = 11
-RDNA_START_BP    = 450000   # start of first rDNA unit (Petes 1979)
-RDNA_END_BP      = 490000   # end of first rDNA unit (Petes 1979)
-RDNA_FULL_END_BP = 1078177  # full right arm treated as rDNA / nucleolus
+# The reference sequence only contains one annotated rDNA unit, whereas the
+# biological rDNA array contains many tandem copies. In this V1 coarse-grain
+# model, the chr XII right-arm beads from RDNA_START_BP onward are the genomic
+# rDNA chain visible to Hi-C. Additional nucleolar material is represented by
+# non-genomic "nuc_scaffold" beads, not by extra genomic rDNA copies.
+RDNA_CHR_IDX = 11
+RDNA_START_BP = 450000
+RDNA_END_BP = 490000
+RDNA_FULL_END_BP = CHR_LENGTHS_BP[RDNA_CHR_IDX]
 
 # ---------------------------------------------------------------------------
 # Bead types (order matters: used as HOOMD type indices)
 # ---------------------------------------------------------------------------
-BEAD_TYPES = ["dna", "cen", "telo", "rdna", "spb"]
+BEAD_TYPES = ["dna", "cen", "telo", "rdna", "nuc_scaffold", "spb"]
+CHROMATIN_TYPES = ["dna", "cen", "telo", "rdna"]
+NUCLEOLAR_TYPES = ["rdna", "nuc_scaffold"]
+NON_NUCLEOLAR_CHROMATIN_TYPES = ["dna", "cen", "telo"]
 
-
-# ---------------------------------------------------------------------------
-# Per-bead helpers
-# ---------------------------------------------------------------------------
 
 def chr_n_beads(chr_idx: int, bin_size: int) -> int:
-    """Number of beads for chromosome `chr_idx` at resolution `bin_size` bp/bead."""
-    return max(1, CHR_LENGTHS_BP[chr_idx] // bin_size)
+    """Return the number of beads for chromosome `chr_idx` at `bin_size` bp/bead."""
+    if bin_size <= 0:
+        raise ValueError(f"bin_size must be > 0, got {bin_size}")
+    return max(1, int(math.ceil(CHR_LENGTHS_BP[chr_idx] / bin_size)))
 
 
 def total_n_chromatin_beads(bin_size: int) -> int:
     return sum(chr_n_beads(c, bin_size) for c in range(N_CHR))
 
 
+def bead_bp_interval(local_idx: int, bin_size: int, chr_len_bp: int) -> tuple[int, int]:
+    """Return the half-open genomic interval [start, end) covered by one bead."""
+    start = local_idx * bin_size
+    end = min(chr_len_bp, start + bin_size)
+    return start, end
+
+
 def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> str:
     """
-    Bead type for bead `local_idx` on chromosome `chr_idx`.
-    Priority: telo > rdna > cen > dna.
+    Return bead type for one chromosome bead.
+
+    Priority is telomere > rDNA > centromere > generic DNA. This keeps terminal
+    beads as telomeres even when the terminal bead overlaps the rDNA interval on
+    chr XII.
     """
     if local_idx == 0 or local_idx == n_beads - 1:
         return "telo"
 
-    start_bp = local_idx * bin_size
-    end_bp   = start_bp + bin_size
+    start_bp, end_bp = bead_bp_interval(local_idx, bin_size, CHR_LENGTHS_BP[chr_idx])
 
     if chr_idx == RDNA_CHR_IDX:
         if end_bp > RDNA_START_BP and start_bp < RDNA_FULL_END_BP:
@@ -109,29 +120,24 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
 
 def build_chromatin_arrays(bin_size: int):
     """
-    Build ordered arrays describing all chromatin beads (reference genome).
-
-    The chr XII rDNA region (RDNA_START_BP → RDNA_FULL_END_BP, ~628 kb) is
-    typed as 'rdna' along the chr XII chain. No separate ballast chain is
-    used: the nucleolus emerges in production via strong rDNA–rDNA attraction
-    plus a directional bias during initial placement.
+    Build ordered arrays describing all genomic chromatin beads.
 
     Returns
     -------
     typeid   : ndarray (N,)   int, index into BEAD_TYPES
-    chr_id   : ndarray (N,)   int, chromosome index for each bead
+    chr_id   : ndarray (N,)   int, chromosome index for each genomic bead
     l_poly   : list[int]      beads per chromosome
     cen_ids  : ndarray (16,)  global index of each centromere bead
-    telo_ids : ndarray (32,)  global index of telomere beads (5' then 3' per chr)
-    rdna_ids : ndarray        global indices of all rdna beads
+    telo_ids : ndarray (32,)  global index of telomere beads (left, right)
+    rdna_ids : ndarray        global indices of chr XII rDNA beads
     """
     type_map = {t: i for i, t in enumerate(BEAD_TYPES)}
 
-    typeid   = []
-    chr_id   = []
-    l_poly   = []
-    cen_ids  = np.zeros(N_CHR, dtype=np.int32)
-    telo_ids = np.zeros(2 * N_CHR, dtype=np.int32)
+    typeid = []
+    chr_id = []
+    l_poly = []
+    cen_ids = np.full(N_CHR, -1, dtype=np.int32)
+    telo_ids = np.full(2 * N_CHR, -1, dtype=np.int32)
     rdna_ids = []
 
     g = 0
@@ -149,6 +155,13 @@ def build_chromatin_arrays(bin_size: int):
             elif btype == "rdna":
                 rdna_ids.append(g)
             g += 1
+
+    missing_cen = np.where(cen_ids < 0)[0]
+    if len(missing_cen) > 0:
+        raise RuntimeError(
+            f"No centromere bead found for chromosomes {missing_cen.tolist()} "
+            f"at bin_size={bin_size}. Use a smaller bin_size."
+        )
 
     return (
         np.array(typeid, dtype=np.int32),
