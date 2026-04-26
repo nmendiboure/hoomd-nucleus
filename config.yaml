@@ -23,7 +23,7 @@ nucleolus_pack_margin:      1.15
 
 # ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
 nucleolar_scaffold_count:      auto
-nucleolar_scaffold_occupancy:  0.10
+nucleolar_scaffold_occupancy:  0.15
 
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
@@ -65,8 +65,7 @@ loops_size_mean_kb:            25.0
 loops_exclude_cen_kb:          10.0    # half-width forbidden around CEN
 loops_exclude_telo_kb:          5.0    # forbidden window at chromosome ends
 loops_min_gap_kb:               5.0    # min DNA gap between two loops
-loops_resample_per_replicate:  true    # false → all replicates share one ensemble
-loops_bond_k:                  30.0    # ~ k_fene; cohesin ring is near-rigid
+loops_bond_k:                  20.0    # ~ k_fene; cohesin ring is near-rigid
 loops_ramp_steps:              4000    # equilibration steps used to ramp k from 0
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
@@ -98,7 +97,7 @@ fire_dump_period:      2000
 dt_langevin:            0.005
 n_run_steps:           100000
 run_dump_period:          200
-production_replicates:     3
+production_replicates:     10
 production_seed_offset:     1
 production_seed_stride:     1
 production_overwrite:    true

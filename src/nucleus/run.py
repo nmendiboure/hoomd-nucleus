@@ -188,8 +188,8 @@ def _derive_hoomd_seed(base_seed: int, rep_idx: int, stream: str) -> int:
     return int(value) + 1
 
 
-def _replicate_seeds(base_seed: int, rep_idx: int, loops_resample: bool = True) -> dict[str, int]:
-    loop_rep = int(rep_idx) if bool(loops_resample) else -1
+def _replicate_seeds(base_seed: int, rep_idx: int) -> dict[str, int]:
+    loop_rep = int(rep_idx)
     return {
         "base": int(base_seed),
         # Large seeds: consumed by NumPy/build/loop sampling.
@@ -509,7 +509,7 @@ def _log_protocol_summary(ptc, outdir: str):
     """Print a compact, unambiguous summary before the first replicate starts."""
     n_reps = int(ptc.production_replicates)
     loop_mode = "enabled" if bool(ptc.loops_enable) else "disabled"
-    resample = "resampled per replicate" if bool(ptc.loops_resample_per_replicate) else "shared loop seed"
+    resample = "resampled per replicate"
 
     info("run", f"output -> {outdir}")
     info(
@@ -577,7 +577,6 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
     seeds = _replicate_seeds(
         base_seed=int(ptc_base.seed),
         rep_idx=int(rep_idx),
-        loops_resample=bool(ptc_base.loops_resample_per_replicate),
     )
 
     traj_path = _trajectory_path(outdir, rep_idx)

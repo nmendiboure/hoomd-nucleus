@@ -79,7 +79,6 @@ class Protocol:
         self.loops_exclude_cen_kb = 10.0
         self.loops_exclude_telo_kb = 5.0
         self.loops_min_gap_kb = 5.0
-        self.loops_resample_per_replicate = True
         self.loops_bond_k = 30.0
         self.loops_ramp_steps = 4000
 
