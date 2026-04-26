@@ -267,7 +267,7 @@ def run(config_path: str, outdir: str = None):
     gsd_writer = hoomd.write.GSD(
         filename=traj_gsd_path,
         trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
-        dynamic=["property", "momentum", "topology", "attribute"],
+        dynamic=["property"],
         filter=group_all,
         mode="xb",
     )

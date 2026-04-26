@@ -103,7 +103,7 @@ fire_max_displacement: 0.05
 n_fire_core_blocks:    80
 n_fire_full_blocks:    40
 n_fire_steps:          1000
-fire_dump_period:      200
+fire_dump_period:      2000
 
 # ─── Production run ───────────────────────────────────────────────────────────
 dt_langevin:      0.005
