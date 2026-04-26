@@ -23,7 +23,7 @@ nucleolus_pack_margin:      1.15
 
 # ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
 nucleolar_scaffold_count:      auto
-nucleolar_scaffold_occupancy:  0.15
+nucleolar_scaffold_occupancy:  0.10
 
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
@@ -90,7 +90,7 @@ force_fire:            true
 fire_tol:              1.0e-2
 fire_max_displacement: 0.05
 n_fire_core_blocks:    40
-n_fire_full_blocks:    30
+n_fire_full_blocks:    40
 n_fire_steps:          1000
 fire_dump_period:      2000
 
@@ -98,7 +98,7 @@ fire_dump_period:      2000
 dt_langevin:            0.005
 n_run_steps:           100000
 run_dump_period:          200
-production_replicates:     25
+production_replicates:     3
 production_seed_offset:     1
 production_seed_stride:     1
 production_overwrite:    true
@@ -117,5 +117,5 @@ hic_normalize:         probability
 hic_output_prefix:     hic
 hic_block_size:        512
 hic_plot_enable:       true
-hic_plot_dpi:          192
+hic_plot_dpi:          300
 hic_plot_formats:      [png, pdf]

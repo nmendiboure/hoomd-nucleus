@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import copy
 import glob
+import hashlib
+import json
 import os
+import shutil
 import time
 
 import gsd.hoomd
@@ -17,14 +21,22 @@ import nucleus.methods as md
 import nucleus.protocol as protocol
 from nucleus._log import info, warn
 
-# Internal constants for the loop k-ramp.
+# Internal constants for the loop harmonic bonds.
 _LOOPS_BOND_R0 = 1.0
-_LOOPS_RAMP_CHUNKS = 20
+_SEED_NAMESPACE = "hoomd-nucleus-independent-fire-v1"
+_HOOMD_SEED_MAX = 65535
 
 
 # --- Force factories -------------------------------------------------------
 
-def _make_bond_forces(ptc):
+def _make_bond_forces(ptc, cohesin_k: float = 0.0):
+    """Create topology forces.
+
+    Backbone bonds are FENE/WCA. Centromere-SPB and cohesin loops are harmonic.
+    Cohesin bonds may already exist in the initial GSD. Their stiffness is set
+    explicitly here so FIRE can use k=0 in the core phase and k=target in the
+    full phase / production phase.
+    """
     sigma = float(ptc.lj_sigma)
 
     fene_bonds = hoomd.md.bond.FENEWCA()
@@ -32,16 +44,20 @@ def _make_bond_forces(ptc):
         k=float(ptc.k_fene), r0=float(ptc.r0_fene),
         epsilon=0.0, sigma=sigma, delta=0.0,
     )
-    inactive_fene = dict(k=0.0, r0=10.0 * float(ptc.nucleus_radius),
-                         epsilon=0.0, sigma=sigma, delta=0.0)
+    inactive_fene = dict(
+        k=0.0,
+        r0=10.0 * float(ptc.nucleus_radius),
+        epsilon=0.0,
+        sigma=sigma,
+        delta=0.0,
+    )
     fene_bonds.params["cen_spb"] = inactive_fene
     fene_bonds.params["cohesin"] = inactive_fene
 
     harmonic_bonds = hoomd.md.bond.Harmonic()
     harmonic_bonds.params["backbone"] = dict(k=0.0, r0=1.0)
     harmonic_bonds.params["cen_spb"] = dict(k=float(ptc.k_cen_spb), r0=float(ptc.r0_cen_spb))
-    # Cohesin starts inert; production runs ramp this up.
-    harmonic_bonds.params["cohesin"] = dict(k=0.0, r0=_LOOPS_BOND_R0)
+    harmonic_bonds.params["cohesin"] = dict(k=float(cohesin_k), r0=_LOOPS_BOND_R0)
 
     harmonic_angles = hoomd.md.angle.Harmonic()
     harmonic_angles.params["backbone"] = dict(k=float(ptc.k_angle), t0=float(ptc.r0_angle))
@@ -122,19 +138,85 @@ def _set_langevin_gamma(langevin, particle_types, gamma):
             pass
 
 
-# --- Path / seed helpers ---------------------------------------------------
+# --- Paths / seeds ---------------------------------------------------------
 
 def _trajectory_path(outdir: str, rep_idx: int) -> str:
     return os.path.join(outdir, f"trajectory_{int(rep_idx):03d}.gsd")
 
 
-def _replicate_seed(ptc, rep_idx: int) -> int:
-    return int(ptc.seed) + int(ptc.production_seed_offset) + int(rep_idx) * int(ptc.production_seed_stride)
+def _lattice_path(outdir: str, rep_idx: int) -> str:
+    return os.path.join(outdir, f"lattice_init_{int(rep_idx):03d}.gsd")
 
 
-def _remove_old_trajectories(outdir: str):
-    for path in glob.glob(os.path.join(outdir, "trajectory_*.gsd")):
-        os.remove(path)
+def _calibration_path(outdir: str, rep_idx: int) -> str:
+    return os.path.join(outdir, f"calibration_{int(rep_idx):03d}.gsd")
+
+
+def _metadata_path(outdir: str, rep_idx: int) -> str:
+    return os.path.join(outdir, f"configuration_{int(rep_idx):03d}.npz")
+
+
+def _seed_record_path(outdir: str, rep_idx: int) -> str:
+    return os.path.join(outdir, f"replicate_{int(rep_idx):03d}_seeds.json")
+
+
+def _derive_seed(base_seed: int, rep_idx: int, stream: str, bits: int = 31) -> int:
+    """Derive a deterministic non-zero seed for one replicate and RNG stream.
+
+    The streams are intentionally separated. Changing the number of replicates
+    does not change the seeds already assigned to earlier replicates.
+
+    Use this for Python/NumPy-side random streams, where large integer seeds are
+    valid and useful. Do not pass these seeds directly to HOOMD.
+    """
+    if not (1 <= int(bits) <= 63):
+        raise ValueError("bits must be in [1, 63]")
+    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:{_SEED_NAMESPACE}".encode()
+    value = int(hashlib.sha256(payload).hexdigest()[:16], 16) & ((1 << int(bits)) - 1)
+    return int(value) if value > 0 else 1
+
+
+def _derive_hoomd_seed(base_seed: int, rep_idx: int, stream: str) -> int:
+    """Derive a deterministic HOOMD-compatible seed in [1, 65535].
+
+    HOOMD stores only 16 seed bits. Passing larger seeds triggers a truncation
+    warning and can make the seed manifest misleading. We therefore compress the
+    stream explicitly and record the exact value HOOMD receives.
+    """
+    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:hoomd:{_SEED_NAMESPACE}".encode()
+    value = int(hashlib.sha256(payload).hexdigest()[:16], 16) % _HOOMD_SEED_MAX
+    return int(value) + 1
+
+
+def _replicate_seeds(base_seed: int, rep_idx: int, loops_resample: bool = True) -> dict[str, int]:
+    loop_rep = int(rep_idx) if bool(loops_resample) else -1
+    return {
+        "base": int(base_seed),
+        # Large seeds: consumed by NumPy/build/loop sampling.
+        "build": _derive_seed(base_seed, rep_idx, "build", bits=31),
+        "loops": _derive_seed(base_seed, loop_rep, "loops", bits=63),
+        # HOOMD seeds must be <= 65535. Store exactly what HOOMD receives.
+        "fire": _derive_hoomd_seed(base_seed, rep_idx, "fire"),
+        "production": _derive_hoomd_seed(base_seed, rep_idx, "production"),
+    }
+
+
+def _remove_old_replicate_outputs(outdir: str):
+    patterns = [
+        "trajectory_*.gsd",
+        "trajectory_*_loops.json",
+        "lattice_init_*.gsd",
+        "calibration_*.gsd",
+        "configuration_*.npz",
+        "replicate_*_seeds.json",
+        "replicate_seeds.json",
+        # Legacy shared-cache outputs from the older driver.
+        "lattice_init.gsd",
+        "calibration.gsd",
+    ]
+    for pattern in patterns:
+        for path in glob.glob(os.path.join(outdir, pattern)):
+            os.remove(path)
 
 
 def _write_lattice_frame(frame, path: str):
@@ -144,154 +226,253 @@ def _write_lattice_frame(frame, path: str):
         f.append(frame)
 
 
-# --- FIRE -------------------------------------------------------------------
+def _write_json(path: str, payload):
+    with open(path, "w") as f:
+        json.dump(payload, f, indent=2, sort_keys=True)
 
-def _run_fire_if_needed(simulation, ptc, calib_traj_path, lattice_init_path,
-                         group_all, thermo, core_forces, full_forces,
-                         n_particles, spb_idx, do_fire: bool):
+
+def _rep_label(rep_idx: int, n_reps: int) -> str:
+    """Human-readable replicate label used consistently in logs."""
+    return f"rep {int(rep_idx) + 1:>3}/{int(n_reps)}"
+
+
+def _fmt_seconds(seconds: float) -> str:
+    """Compact duration formatter for stage timings."""
+    seconds = float(seconds)
+    if seconds < 60.0:
+        return f"{seconds:.1f}s"
+    minutes = seconds / 60.0
+    if minutes < 60.0:
+        return f"{minutes:.1f}min"
+    return f"{minutes / 60.0:.2f}h"
+
+
+def _production_clock_text(ptc) -> str:
+    """Return the reduced and optional physical production time per replicate."""
+    reduced = float(ptc.dt_langevin) * int(ptc.n_run_steps)
+    if float(ptc.seconds_per_tau) > 0.0:
+        seconds = float(ptc.seconds_per_tau) * reduced
+        return f"{reduced:.3g} tau ({seconds:.2e} s via seconds_per_tau)"
+    return f"{reduced:.3g} tau (no MSD calibration)"
+
+
+# --- Loops -----------------------------------------------------------------
+
+def _sample_loops_for_replicate(ptc, loop_seed: int, l_poly, starts):
+    if not bool(ptc.loops_enable):
+        return [], None
+    params = loops_mod.LoopParams.from_protocol(ptc)
+    loops, stats = loops_mod.sample_loops(
+        seed=int(loop_seed),
+        l_poly=l_poly,
+        starts=starts,
+        bin_size=int(ptc.bin_size),
+        params=params,
+    )
+    return loops, stats
+
+
+def _inject_loop_bonds_into_frame(frame, loops):
+    """Add cohesin loop bonds directly to the initial GSD frame before FIRE."""
+    if not loops:
+        return frame
+
+    bond_types = list(frame.bonds.types)
+    if "cohesin" not in bond_types:
+        bond_types.append("cohesin")
+        frame.bonds.types = bond_types
+    cohesin_typeid = bond_types.index("cohesin")
+
+    n0 = int(frame.bonds.N)
+    old_group = np.asarray(frame.bonds.group, dtype=np.int32).reshape((n0, 2))
+    old_typeid = np.asarray(frame.bonds.typeid, dtype=np.uint32).reshape((n0,))
+    loop_group = np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.int32)
+    loop_typeid = np.full(len(loops), int(cohesin_typeid), dtype=np.uint32)
+
+    frame.bonds.N = n0 + len(loops)
+    frame.bonds.group = np.vstack([old_group, loop_group])
+    frame.bonds.typeid = np.concatenate([old_typeid, loop_typeid])
+    return frame
+
+
+def _loop_k_for(ptc, loops) -> float:
+    return float(ptc.loops_bond_k) if bool(ptc.loops_enable) and len(loops) > 0 else 0.0
+
+
+# --- FIRE ------------------------------------------------------------------
+
+def _make_fire_forces(ptc, loops):
+    """Return core/full force lists for FIRE.
+
+    Core FIRE relaxes the polymer, walls and soft fields while loop bonds are
+    present but mechanically inert. Full FIRE then activates cohesin bonds so
+    the looped state is already relaxed before production starts.
+    """
+    fene_core, harmonic_core, angles_core = _make_bond_forces(ptc, cohesin_k=0.0)
+    fene_full, harmonic_full, angles_full = _make_bond_forces(ptc, cohesin_k=_loop_k_for(ptc, loops))
+
+    core_forces = [
+        fene_core,
+        harmonic_core,
+        angles_core,
+        _make_pair_force(ptc, include_nucleolus_attraction=False),
+        _make_wall_force(ptc),
+    ] + _make_custom_fields(ptc)
+
+    full_forces = [
+        fene_full,
+        harmonic_full,
+        angles_full,
+        _make_pair_force(ptc, include_nucleolus_attraction=True),
+        _make_wall_force(ptc),
+    ] + _make_custom_fields(ptc)
+
+    return core_forces, full_forces
+
+
+def _run_fire_for_replicate(
+    *,
+    device,
+    ptc,
+    rep_idx: int,
+    lattice_path: str,
+    calib_traj_path: str,
+    n_particles: int,
+    spb_idx: int,
+    fire_seed: int,
+    loops,
+    do_fire: bool,
+):
+    """Run the independent FIRE relaxation for one replicate."""
+    n_reps = int(ptc.production_replicates)
+    label = _rep_label(rep_idx, n_reps)
+
     if not do_fire and os.path.exists(calib_traj_path):
-        info("fire", "calibration cached, loading last frame")
-        simulation.create_state_from_gsd(calib_traj_path)
-        return
+        info("fire", f"{label} cached -> {os.path.basename(calib_traj_path)}")
+        return False, 0.0
 
     if os.path.exists(calib_traj_path):
         os.remove(calib_traj_path)
-    simulation.create_state_from_gsd(lattice_init_path)
+
+    simulation = hoomd.Simulation(device=device, seed=int(fire_seed))
+    simulation.create_state_from_gsd(lattice_path)
+
+    group_all = hoomd.filter.All()
+    group_spb = hoomd.filter.Tags([int(spb_idx)])
+    group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
+
+    thermo = hoomd.md.compute.ThermodynamicQuantities(filter=group_mobile)
+    simulation.operations.computes.append(thermo)
+
+    core_forces, full_forces = _make_fire_forces(ptc, loops)
 
     def make_fire_writer(mode: str):
         return hoomd.write.GSD(
             filename=calib_traj_path,
             trigger=hoomd.trigger.Periodic(int(ptc.fire_dump_period)),
-            dynamic=["property"], filter=group_all, mode=mode,
+            dynamic=["property"],
+            filter=group_all,
+            mode=mode,
         )
 
+    t0 = time.time()
+    loop_msg = f"{len(loops)} loop bonds present but inert during core" if loops else "no loop bonds"
+    info("fire", f"{label} start | seed={fire_seed} | {loop_msg}")
+
     build.fire_calibration(
-        simulation=simulation, ptc=ptc, gsd_writer=make_fire_writer("xb"),
-        n_particles=n_particles, thermo=thermo, forces=core_forces, spb_idx=spb_idx,
-        n_blocks=int(ptc.n_fire_core_blocks), n_steps=int(ptc.n_fire_steps),
-        label="core",
+        simulation=simulation,
+        ptc=ptc,
+        gsd_writer=make_fire_writer("xb"),
+        n_particles=n_particles,
+        thermo=thermo,
+        forces=core_forces,
+        spb_idx=spb_idx,
+        n_blocks=int(ptc.n_fire_core_blocks),
+        n_steps=int(ptc.n_fire_steps),
+        label=f"{label} core",
     )
     build.fire_calibration(
-        simulation=simulation, ptc=ptc, gsd_writer=make_fire_writer("ab"),
-        n_particles=n_particles, thermo=thermo, forces=full_forces, spb_idx=spb_idx,
-        n_blocks=int(ptc.n_fire_full_blocks), n_steps=int(ptc.n_fire_steps),
-        label="full",
+        simulation=simulation,
+        ptc=ptc,
+        gsd_writer=make_fire_writer("ab"),
+        n_particles=n_particles,
+        thermo=thermo,
+        forces=full_forces,
+        spb_idx=spb_idx,
+        n_blocks=int(ptc.n_fire_full_blocks),
+        n_steps=int(ptc.n_fire_steps),
+        label=f"{label} full",
     )
 
-
-# --- Loops ------------------------------------------------------------------
-
-def _resolve_loops(ptc, rep_idx: int, l_poly, starts):
-    """Sample loops for one replicate (or reuse the shared ensemble)."""
-    if not bool(ptc.loops_enable):
-        return [], None, None
-    base = int(ptc.seed)
-    seed = (loops_mod.derive_loop_seed(base, rep_idx)
-            if bool(ptc.loops_resample_per_replicate)
-            else loops_mod.derive_loop_seed(base, -1))
-    params = loops_mod.LoopParams.from_protocol(ptc)
-    loops, stats = loops_mod.sample_loops(
-        seed=seed, l_poly=l_poly, starts=starts,
-        bin_size=int(ptc.bin_size), params=params,
-    )
-    return loops, seed, stats
+    elapsed = time.time() - t0
+    info("fire", f"{label} done in {_fmt_seconds(elapsed)} -> {os.path.basename(calib_traj_path)}")
+    return True, elapsed
 
 
-def _inject_loop_bonds(simulation, loops, cohesin_typeid: int):
-    """Append cohesin loop bonds to the live state via a snapshot."""
-    snap = simulation.state.get_snapshot()
-    n0 = int(snap.bonds.N)
-    # Snapshot bond storage MUST be read before resizing.
-    full_groups = np.vstack([
-        np.asarray(snap.bonds.group, dtype=np.int32),
-        np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.int32),
-    ])
-    full_typeids = np.concatenate([
-        np.asarray(snap.bonds.typeid, dtype=np.uint32),
-        np.full(len(loops), int(cohesin_typeid), dtype=np.uint32),
-    ])
-    snap.bonds.N = n0 + len(loops)
-    snap.bonds.group[:] = full_groups
-    snap.bonds.typeid[:] = full_typeids
-    simulation.state.set_snapshot(snap)
+# --- Production ------------------------------------------------------------
 
-
-def _ramp_loop_k(simulation, harmonic_bonds, ptc):
-    n_steps_total = max(0, int(ptc.loops_ramp_steps))
-    k_target = float(ptc.loops_bond_k)
-    if n_steps_total == 0:
-        harmonic_bonds.params["cohesin"] = dict(k=k_target, r0=_LOOPS_BOND_R0)
-        return
-    n_chunks = _LOOPS_RAMP_CHUNKS
-    n_per_chunk = max(1, n_steps_total // n_chunks)
-    for i in range(1, n_chunks + 1):
-        harmonic_bonds.params["cohesin"] = dict(k=k_target * (i / n_chunks), r0=_LOOPS_BOND_R0)
-        simulation.run(n_per_chunk)
-    harmonic_bonds.params["cohesin"] = dict(k=k_target, r0=_LOOPS_BOND_R0)
-
-
-# --- Production -------------------------------------------------------------
-
-def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int, rep_seed: int):
-    simulation = hoomd.Simulation(device=device, seed=int(rep_seed))
+def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int, production_seed: int, loops):
+    simulation = hoomd.Simulation(device=device, seed=int(production_seed))
     simulation.create_state_from_gsd(calib_traj_path)
 
     group_all = hoomd.filter.All()
     group_spb = hoomd.filter.Tags([int(spb_idx)])
     group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
 
-    fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(ptc)
-    full_forces = ([fene_bonds, harmonic_bonds, harmonic_angles,
-                    _make_pair_force(ptc, include_nucleolus_attraction=True),
-                    _make_wall_force(ptc)] + _make_custom_fields(ptc))
+    fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(
+        ptc,
+        cohesin_k=_loop_k_for(ptc, loops),
+    )
+    full_forces = [
+        fene_bonds,
+        harmonic_bonds,
+        harmonic_angles,
+        _make_pair_force(ptc, include_nucleolus_attraction=True),
+        _make_wall_force(ptc),
+    ] + _make_custom_fields(ptc)
 
     langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
     _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
 
     simulation.operations.integrator = hoomd.md.Integrator(
-        dt=float(ptc.dt_langevin), methods=[langevin], forces=full_forces,
+        dt=float(ptc.dt_langevin),
+        methods=[langevin],
+        forces=full_forces,
     )
     simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
-    return simulation, group_all, harmonic_bonds
+    return simulation, group_all
 
 
-def _run_one_production(device, ptc, calib_traj_path, spb_idx, rep_idx, outdir, l_poly, starts):
-    rep_seed = _replicate_seed(ptc, rep_idx)
-    traj_path = _trajectory_path(outdir, rep_idx)
+def _run_production_for_replicate(
+    *,
+    device,
+    ptc,
+    rep_idx: int,
+    calib_traj_path: str,
+    traj_path: str,
+    spb_idx: int,
+    production_seed: int,
+    loops,
+):
+    """Run Langevin production for one already-relaxed replicate."""
     n_reps = int(ptc.production_replicates)
+    label = _rep_label(rep_idx, n_reps)
 
     if os.path.exists(traj_path):
         if bool(ptc.production_overwrite):
             os.remove(traj_path)
         else:
-            info("run", f"rep {rep_idx + 1:>3}/{n_reps}  skipped (file exists)")
-            return traj_path
+            info("prod", f"{label} skipped (trajectory exists) -> {os.path.basename(traj_path)}")
+            return traj_path, 0.0, "skipped"
 
-    sim, group_all, harmonic_bonds = _make_production_simulation(
-        device=device, ptc=ptc, calib_traj_path=calib_traj_path,
-        spb_idx=spb_idx, rep_seed=rep_seed,
+    sim, group_all = _make_production_simulation(
+        device=device,
+        ptc=ptc,
+        calib_traj_path=calib_traj_path,
+        spb_idx=spb_idx,
+        production_seed=production_seed,
+        loops=loops,
     )
-
-    loops, loop_seed, stats = _resolve_loops(ptc, rep_idx, l_poly, starts)
-    if loops:
-        snap = sim.state.get_snapshot()
-        cohesin_typeid = list(snap.bonds.types).index("cohesin")
-        _inject_loop_bonds(sim, loops, cohesin_typeid)
-        deficit_str = f", {stats['deficit_pct']:.0f}% deficit" if stats and stats["deficit_pct"] >= 1 else ""
-        info("loops",
-             f"rep {rep_idx + 1:>3}/{n_reps}  "
-             f"{stats['placed']:>4} placed (target {stats['target']}{deficit_str})  "
-             f"k 0→{ptc.loops_bond_k:g} over {ptc.loops_ramp_steps} steps  "
-             f"seed={loop_seed:x}")
-        _ramp_loop_k(sim, harmonic_bonds, ptc)
-        loops_mod.write_loops_metadata(
-            traj_path=traj_path, seed=loop_seed,
-            params=loops_mod.LoopParams.from_protocol(ptc), loops=loops,
-        )
-        if stats and stats["deficit_pct"] >= 20.0:
-            warn("loops", f"rep {rep_idx + 1}: deficit {stats['deficit_pct']:.0f}% — raise loops_mean_spacing_kb")
-    elif bool(ptc.loops_enable):
-        warn("loops", f"rep {rep_idx + 1}: 0 loops sampled (check density and bounds)")
 
     update_every = min(5000, max(1, int(ptc.n_run_steps)))
     sim.operations.updaters.append(hoomd.update.CustomUpdater(
@@ -301,32 +482,198 @@ def _run_one_production(device, ptc, calib_traj_path, spb_idx, rep_idx, outdir, 
     sim.operations.writers.append(hoomd.write.GSD(
         filename=traj_path,
         trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
-        dynamic=["property"], filter=group_all, mode="xb",
+        dynamic=["property"],
+        filter=group_all,
+        mode="xb",
     ))
+
+    loop_msg = f" | loops={len(loops)}" if loops else ""
+    info(
+        "prod",
+        f"{label} start | seed={production_seed} | "
+        f"steps={int(ptc.n_run_steps)} | dt={float(ptc.dt_langevin):g}{loop_msg}",
+    )
 
     t0 = time.time()
     sim.run(int(ptc.n_run_steps))
-    dt = time.time() - t0
+    elapsed = time.time() - t0
     time.sleep(0.2)
 
-    extra = f"  ({len(loops)} loops)" if loops else ""
-    info("run", f"rep {rep_idx + 1:>3}/{n_reps}  seed={rep_seed}  {dt:5.1f}s{extra}")
-    return traj_path
+    info("prod", f"{label} done in {_fmt_seconds(elapsed)} -> {os.path.basename(traj_path)}")
+    return traj_path, elapsed, "done"
 
 
-# --- Driver -----------------------------------------------------------------
+# --- Replicate driver ------------------------------------------------------
 
-def _log_run_metadata(ptc):
-    reduced = float(ptc.dt_langevin) * int(ptc.n_run_steps)
-    if float(ptc.seconds_per_tau) > 0.0:
-        secs = float(ptc.seconds_per_tau) * reduced
-        info("run", f"reduced t = {reduced:.3g} tau  ({secs:.2e} s via seconds_per_tau)")
+def _log_protocol_summary(ptc, outdir: str):
+    """Print a compact, unambiguous summary before the first replicate starts."""
+    n_reps = int(ptc.production_replicates)
+    loop_mode = "enabled" if bool(ptc.loops_enable) else "disabled"
+    resample = "resampled per replicate" if bool(ptc.loops_resample_per_replicate) else "shared loop seed"
+
+    info("run", f"output -> {outdir}")
+    info(
+        "run",
+        f"protocol: {n_reps} independent cell(s); each cell = build -> loops -> FIRE -> production",
+    )
+    info(
+        "run",
+        f"production per cell: {int(ptc.n_run_steps)} steps | dt={float(ptc.dt_langevin):g} | "
+        f"reduced time={_production_clock_text(ptc)}",
+    )
+    info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
+
+
+def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_metadata_path: str):
+    """Build one independent initial cell state and inject its loop topology."""
+    n_reps = int(ptc_base.production_replicates)
+    label = _rep_label(rep_idx, n_reps)
+
+    ptc = copy.deepcopy(ptc_base)
+    ptc.seed = int(seeds["build"])
+
+    info("build", f"{label} start | seed={seeds['build']}")
+    t0 = time.time()
+    frame, _, _, _, spb_idx, l_poly = build.set_chromosomes(protocol=ptc, npz_path=rep_metadata_path)
+    build_elapsed = time.time() - t0
+    info("build", f"{label} done in {_fmt_seconds(build_elapsed)} -> {os.path.basename(rep_metadata_path)}")
+
+    starts = np.concatenate([[0], np.cumsum(np.asarray(l_poly[:-1], dtype=np.int64))]).astype(np.int64)
+
+    loops, stats = _sample_loops_for_replicate(ptc, int(seeds["loops"]), l_poly, starts)
+    _inject_loop_bonds_into_frame(frame, loops)
+
+    if loops:
+        deficit_str = f", {stats['deficit_pct']:.0f}% deficit" if stats and stats["deficit_pct"] >= 1 else ""
+        info(
+            "loops",
+            f"{label} {stats['placed']:>4} placed "
+            f"(target {stats['target']}{deficit_str}) | "
+            f"k={float(ptc.loops_bond_k):g} during full FIRE | seed={int(seeds['loops']):x}",
+        )
+        if stats and stats["deficit_pct"] >= 20.0:
+            warn("loops", f"{label} deficit {stats['deficit_pct']:.0f}% — raise loops_mean_spacing_kb")
+    elif bool(ptc.loops_enable):
+        warn("loops", f"{label} 0 loops sampled (check density and bounds)")
     else:
-        info("run", f"reduced t = {reduced:.3g} tau  (no MSD calibration)")
+        info("loops", f"{label} disabled")
 
+    return ptc, frame, spb_idx, l_poly, loops, stats, build_elapsed
+
+
+def _write_replicate_metadata(outdir: str, rep_idx: int, rep_metadata_path: str):
+    """Keep a generic metadata file for the Hi-C entry point."""
+    generic_metadata_path = os.path.join(outdir, "configuration.npz")
+    if rep_idx == 0 or not os.path.exists(generic_metadata_path):
+        shutil.copyfile(rep_metadata_path, generic_metadata_path)
+
+
+def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
+    """Run build, loop placement, FIRE and production for one independent cell."""
+    n_reps = int(ptc_base.production_replicates)
+    label = _rep_label(rep_idx, n_reps)
+    rep_t0 = time.time()
+
+    seeds = _replicate_seeds(
+        base_seed=int(ptc_base.seed),
+        rep_idx=int(rep_idx),
+        loops_resample=bool(ptc_base.loops_resample_per_replicate),
+    )
+
+    traj_path = _trajectory_path(outdir, rep_idx)
+    lattice_path = _lattice_path(outdir, rep_idx)
+    calib_path = _calibration_path(outdir, rep_idx)
+    rep_metadata_path = _metadata_path(outdir, rep_idx)
+
+    info(
+        "rep",
+        f"{label} start | build_seed={seeds['build']} | "
+        f"loops_seed={seeds['loops']:x} | fire_seed={seeds['fire']} | prod_seed={seeds['production']}",
+    )
+
+    ptc, frame, spb_idx, l_poly, loops, stats, build_elapsed = _build_replicate_frame(
+        ptc_base=ptc_base,
+        rep_idx=rep_idx,
+        seeds=seeds,
+        rep_metadata_path=rep_metadata_path,
+    )
+    _write_lattice_frame(frame, lattice_path)
+    info("build", f"{label} lattice -> {os.path.basename(lattice_path)}")
+    _write_replicate_metadata(outdir, rep_idx, rep_metadata_path)
+
+    if loops:
+        loops_mod.write_loops_metadata(
+            traj_path=traj_path,
+            seed=int(seeds["loops"]),
+            params=loops_mod.LoopParams.from_protocol(ptc),
+            loops=loops,
+        )
+
+    do_fire = bool(ptc.force_fire) or not os.path.exists(calib_path)
+    fire_ran, fire_elapsed = _run_fire_for_replicate(
+        device=device,
+        ptc=ptc,
+        rep_idx=rep_idx,
+        lattice_path=lattice_path,
+        calib_traj_path=calib_path,
+        n_particles=int(frame.particles.N),
+        spb_idx=int(spb_idx),
+        fire_seed=int(seeds["fire"]),
+        loops=loops,
+        do_fire=do_fire,
+    )
+
+    production_elapsed = 0.0
+    production_status = "skipped"
+    if int(ptc.n_run_steps) > 0:
+        _, production_elapsed, production_status = _run_production_for_replicate(
+            device=device,
+            ptc=ptc,
+            rep_idx=rep_idx,
+            calib_traj_path=calib_path,
+            traj_path=traj_path,
+            spb_idx=int(spb_idx),
+            production_seed=int(seeds["production"]),
+            loops=loops,
+        )
+    else:
+        info("prod", f"{label} skipped | n_run_steps=0")
+
+    total_elapsed = time.time() - rep_t0
+    info(
+        "rep",
+        f"{label} done in {_fmt_seconds(total_elapsed)} | "
+        f"build={_fmt_seconds(build_elapsed)} | "
+        f"FIRE={'ran' if fire_ran else 'cached'}:{_fmt_seconds(fire_elapsed)} | "
+        f"production={production_status}:{_fmt_seconds(production_elapsed)}",
+    )
+
+    seed_payload = {
+        "replicate": int(rep_idx),
+        "trajectory": os.path.basename(traj_path),
+        "lattice": os.path.basename(lattice_path),
+        "calibration": os.path.basename(calib_path),
+        "metadata": os.path.basename(rep_metadata_path),
+        "seeds": seeds,
+        "n_loops": int(len(loops)),
+        "loop_stats": stats,
+        "timings_seconds": {
+            "build": float(build_elapsed),
+            "fire": float(fire_elapsed),
+            "production": float(production_elapsed),
+            "total": float(total_elapsed),
+        },
+        "fire_ran": bool(fire_ran),
+        "production_status": production_status,
+    }
+    _write_json(_seed_record_path(outdir, rep_idx), seed_payload)
+    return seed_payload
+
+
+# --- Public driver ---------------------------------------------------------
 
 def run(config_path: str, outdir: str = None):
-    """Driver: build → FIRE → production replicates → optional Hi-C."""
+    """Run independent build -> loops -> FIRE -> production for each replicate."""
     ptc = protocol.Protocol(config_path)
     barcode = str(ptc.uid)
 
@@ -335,68 +682,34 @@ def run(config_path: str, outdir: str = None):
     out = os.path.join(data, barcode)
     os.makedirs(out, exist_ok=True)
 
-    lattice_init_path = os.path.join(out, "lattice_init.gsd")
-    calib_traj_path = os.path.join(out, "calibration.gsd")
-    metadata_path = os.path.join(out, "configuration.npz")
-
-    new_barcode = md.check_barcode(barcode, data, config_path)
-    do_fire = new_barcode or bool(ptc.force_fire) or not os.path.exists(calib_traj_path)
+    md.check_barcode(barcode, data, config_path)
 
     if bool(ptc.production_overwrite):
-        _remove_old_trajectories(out)
+        _remove_old_replicate_outputs(out)
 
     device = md.get_device(int(ptc.notice_level))
-    fire_simulation = hoomd.Simulation(device=device, seed=int(ptc.seed))
+
+    _log_protocol_summary(ptc, out)
 
     if bool(ptc.blender):
         obj_path = os.path.join(out, f"sphere_R{ptc.nucleus_radius}.obj")
         if not os.path.exists(obj_path):
+            info("mesh", f"writing nucleus sphere -> {os.path.basename(obj_path)}")
             md.make_blender_sphere(float(ptc.nucleus_radius), obj_path)
-
-    frame, _, _, _, spb_idx, l_poly = build.set_chromosomes(protocol=ptc, npz_path=metadata_path)
-    n_particles = frame.particles.N
-    _write_lattice_frame(frame, lattice_init_path)
-
-    group_all = hoomd.filter.All()
-    group_spb = hoomd.filter.Tags([int(spb_idx)])
-    group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
-
-    fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(ptc)
-    wall_force = _make_wall_force(ptc)
-    custom_fields = _make_custom_fields(ptc)
-    pair_core = _make_pair_force(ptc, include_nucleolus_attraction=False)
-    pair_full = _make_pair_force(ptc, include_nucleolus_attraction=True)
-    core_forces = [fene_bonds, harmonic_bonds, harmonic_angles, pair_core, wall_force] + custom_fields
-    full_forces = [fene_bonds, harmonic_bonds, harmonic_angles, pair_full, wall_force] + custom_fields
-
-    thermo = hoomd.md.compute.ThermodynamicQuantities(filter=group_mobile)
-    fire_simulation.operations.computes.append(thermo)
-
-    _run_fire_if_needed(
-        simulation=fire_simulation, ptc=ptc,
-        calib_traj_path=calib_traj_path, lattice_init_path=lattice_init_path,
-        group_all=group_all, thermo=thermo,
-        core_forces=core_forces, full_forces=full_forces,
-        n_particles=n_particles, spb_idx=spb_idx, do_fire=do_fire,
-    )
-
-    if int(ptc.n_run_steps) <= 0:
-        info("run", "n_run_steps = 0, skipped")
-        return
-
-    _log_run_metadata(ptc)
-    starts = np.concatenate([[0], np.cumsum(np.asarray(l_poly[:-1], dtype=np.int64))]).astype(np.int64)
+        else:
+            info("mesh", f"reusing nucleus sphere -> {os.path.basename(obj_path)}")
 
     n_reps = int(ptc.production_replicates)
-    info("run", f"{n_reps} replicate(s) x {int(ptc.n_run_steps)} steps  dt={ptc.dt_langevin}")
-    t0 = time.time()
+    run_t0 = time.time()
+    manifest = []
     for rep_idx in range(n_reps):
-        _run_one_production(
-            device=device, ptc=ptc, calib_traj_path=calib_traj_path,
-            spb_idx=spb_idx, rep_idx=rep_idx, outdir=out,
-            l_poly=l_poly, starts=starts,
-        )
-    info("run", f"all {n_reps} replicate(s) done in {time.time() - t0:.1f}s -> {out}")
+        manifest.append(_run_one_replicate(device=device, ptc_base=ptc, outdir=out, rep_idx=rep_idx))
+
+    manifest_path = os.path.join(out, "replicate_seeds.json")
+    _write_json(manifest_path, manifest)
+    info("run", f"all {n_reps} independent replicate(s) done in {_fmt_seconds(time.time() - run_t0)}")
+    info("run", f"manifest -> {manifest_path}")
 
     if bool(ptc.hic_enable):
+        info("hic", "start from completed trajectories")
         hic.make_hic_from_directory(out)
