@@ -27,7 +27,7 @@ nucleolus_pack_margin:      1.15
 # These are non-genomic (excluded from Hi-C) and provide LLPS-style cohesion
 # via the standard pair forces (no Custom CPU forces, GPU-friendly).
 nucleolar_scaffold_count:      auto    # 'auto' or integer
-nucleolar_scaffold_occupancy:  0.15    # target |inside| / |S_nuc| if auto
+nucleolar_scaffold_occupancy:  0.33    # target |inside| / |S_nuc| if auto
 
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
@@ -51,7 +51,7 @@ epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
 epsilon_chromatin_nucleolus:   0.25
 r_cut_chromatin_nucleolus:     1.6
-nucleolar_field_k:             20.0   # anchor for the rDNA+scaffold condensate (low k)
+nucleolar_field_k:              20   # anchor for the rDNA+scaffold condensate
 
 # ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25
@@ -89,10 +89,10 @@ dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
 fire_max_displacement: 0.05
-n_fire_core_blocks:    50
-n_fire_full_blocks:    50
+n_fire_core_blocks:    40
+n_fire_full_blocks:    40
 n_fire_steps:          1000
-fire_dump_period:      5000
+fire_dump_period:      2000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
