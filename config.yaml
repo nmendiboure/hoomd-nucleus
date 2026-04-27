@@ -22,12 +22,16 @@ nucleolus_b:                14.0
 nucleolus_c:                14.0
 nucleolus_pack_margin:      1.15
 
-# ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
-# Beads filling the nucleolar ellipsoid alongside the genomic rDNA chain.
-# These are non-genomic (excluded from Hi-C) and provide LLPS-style cohesion
-# via the standard pair forces (no Custom CPU forces, GPU-friendly).
+# ─── Nucleolus representation ──────────────────────────────── [tunable] ────
+# 'scaffold' : non-genomic filler beads occupy the ellipsoid (GPU-native pair
+#              forces; chromatin exclusion via WCA cores).
+# 'field'    : two analytic Custom CPU forces (NucleolarField anchor +
+#              NucleolusExclusionField pushing chromatin out). No filler beads.
+nucleole_type:                 scaffold
+
+# Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
 nucleolar_scaffold_count:      auto    # 'auto' or integer
-nucleolar_scaffold_occupancy:  0.33    # target |inside| / |S_nuc| if auto
+nucleolar_scaffold_occupancy:  0.28    # target |inside| / |S_nuc| if auto
 
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
@@ -51,7 +55,8 @@ epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
 epsilon_chromatin_nucleolus:   0.25
 r_cut_chromatin_nucleolus:     1.6
-nucleolar_field_k:              20   # anchor for the rDNA+scaffold condensate
+nucleolar_field_k:             20   # rDNA(+scaffold) anchor in the ellipsoid
+nucleolus_exclusion_k:         20   # used only in nucleole_type=field mode
 
 # ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25

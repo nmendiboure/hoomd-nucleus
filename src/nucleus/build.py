@@ -515,9 +515,12 @@ def set_chromosomes(protocol, npz_path=None):
     else:
         nuc_center, nuc_axes, s_nuc, s_out, nuc_frac = _manual_nucleolus_lattice(protocol)
 
-    n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
-    if n_scaffold < 0:
-        raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
+    if str(getattr(protocol, "nucleole_type", "scaffold")).lower() == "field":
+        n_scaffold = 0
+    else:
+        n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
+        if n_scaffold < 0:
+            raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
     protocol.nucleolar_scaffold_count = int(n_scaffold)
 
     spb_idx = n_chrom + n_scaffold

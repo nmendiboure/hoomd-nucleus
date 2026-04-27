@@ -5,7 +5,6 @@ import glob
 import hashlib
 import json
 import os
-import shutil
 import time
 
 import gsd.hoomd
@@ -108,9 +107,10 @@ def _make_wall_force(ptc):
 def _make_custom_fields(ptc):
     fields = []
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
+    mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
 
-    # Soft positional anchor on the rDNA + scaffold condensate.
-    # Cohesion comes from pair attractions; this field only prevents drift.
+    # rDNA (and scaffold beads in scaffold mode) confinement inside the
+    # calibrated nucleolar ellipsoid.
     if float(ptc.nucleolar_field_k) > 0.0:
         nuc_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES]
         fields.append(custom.NucleolarField(
@@ -118,6 +118,18 @@ def _make_custom_fields(ptc):
             center=ptc.nucleolus_center,
             axes=axes,
             target_typeids=nuc_typeids,
+        ))
+
+    # In field mode, push non-rDNA chromatin out of the nucleolar ellipsoid
+    # via an analytic exclusion field. In scaffold mode, the WCA cores of the
+    # scaffold beads provide this exclusion (no Custom force needed).
+    if mode == "field" and float(ptc.nucleolus_exclusion_k) > 0.0:
+        chrom_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES]
+        fields.append(custom.NucleolusExclusionField(
+            k=float(ptc.nucleolus_exclusion_k),
+            center=ptc.nucleolus_center,
+            axes=axes,
+            target_typeids=chrom_typeids,
         ))
 
     if float(ptc.telomere_peripheral_k) > 0.0:
@@ -157,12 +169,13 @@ def _calibration_path(outdir: str, rep_idx: int) -> str:
     return os.path.join(outdir, f"calibration_{int(rep_idx):03d}.gsd")
 
 
-def _metadata_path(outdir: str, rep_idx: int) -> str:
-    return os.path.join(outdir, f"configuration_{int(rep_idx):03d}.npz")
+def _shared_metadata_path(outdir: str) -> str:
+    """Single configuration.npz shared across replicates.
 
-
-def _seed_record_path(outdir: str, rep_idx: int) -> str:
-    return os.path.join(outdir, f"replicate_{int(rep_idx):03d}_seeds.json")
+    The chromatin layout, bond/angle topology and nucleolar geometry are
+    identical for every replicate (only seeds vary), so one npz is enough.
+    """
+    return os.path.join(outdir, "configuration.npz")
 
 
 def _derive_seed(base_seed: int, rep_idx: int, stream: str, bits: int = 31) -> int:
@@ -212,10 +225,11 @@ def _remove_old_replicate_outputs(outdir: str):
         "trajectory_*_loops.json",
         "lattice_init_*.gsd",
         "calibration_*.gsd",
+        "configuration.npz",
+        "replicate_seeds.json",
+        # Legacy outputs (older drivers / per-rep metadata).
         "configuration_*.npz",
         "replicate_*_seeds.json",
-        "replicate_seeds.json",
-        # Legacy shared-cache outputs from the older driver.
         "lattice_init.gsd",
         "calibration.gsd",
     ]
@@ -528,16 +542,24 @@ def _log_protocol_summary(ptc, outdir: str):
         f"production per cell: {int(ptc.n_run_steps)} steps | dt={float(ptc.dt_langevin):g} | "
         f"reduced time={_production_clock_text(ptc)}",
     )
-    scaffold_str = (
-        str(ptc.nucleolar_scaffold_count)
-        if isinstance(ptc.nucleolar_scaffold_count, str)
-        else str(int(ptc.nucleolar_scaffold_count))
-    )
-    info(
-        "run",
-        f"nucleolus: scaffold_count={scaffold_str} | "
-        f"anchor_k={float(ptc.nucleolar_field_k):g}",
-    )
+    mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
+    if mode == "scaffold":
+        scaffold_str = (
+            str(ptc.nucleolar_scaffold_count)
+            if isinstance(ptc.nucleolar_scaffold_count, str)
+            else str(int(ptc.nucleolar_scaffold_count))
+        )
+        info(
+            "run",
+            f"nucleolus: mode=scaffold | count={scaffold_str} | "
+            f"anchor_k={float(ptc.nucleolar_field_k):g}",
+        )
+    else:
+        info(
+            "run",
+            f"nucleolus: mode=field | anchor_k={float(ptc.nucleolar_field_k):g} | "
+            f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
+        )
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 
 
@@ -553,7 +575,10 @@ def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_me
     t0 = time.time()
     frame, _, _, _, spb_idx, l_poly = build.set_chromosomes(protocol=ptc, npz_path=rep_metadata_path)
     build_elapsed = time.time() - t0
-    info("build", f"{label} done in {_fmt_seconds(build_elapsed)} -> {os.path.basename(rep_metadata_path)}")
+    if rep_metadata_path:
+        info("build", f"{label} done in {_fmt_seconds(build_elapsed)} -> {os.path.basename(rep_metadata_path)}")
+    else:
+        info("build", f"{label} done in {_fmt_seconds(build_elapsed)}")
 
     starts = np.concatenate([[0], np.cumsum(np.asarray(l_poly[:-1], dtype=np.int64))]).astype(np.int64)
 
@@ -616,13 +641,6 @@ def _write_nucleolus_mesh_if_needed(ptc, outdir: str):
         name="nucleolus",
     )
 
-def _write_replicate_metadata(outdir: str, rep_idx: int, rep_metadata_path: str):
-    """Keep a generic metadata file for the Hi-C entry point."""
-    generic_metadata_path = os.path.join(outdir, "configuration.npz")
-    if rep_idx == 0 or not os.path.exists(generic_metadata_path):
-        shutil.copyfile(rep_metadata_path, generic_metadata_path)
-
-
 def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
     """Run build, loop placement, FIRE and production for one independent cell."""
     n_reps = int(ptc_base.production_replicates)
@@ -637,7 +655,9 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
     traj_path = _trajectory_path(outdir, rep_idx)
     lattice_path = _lattice_path(outdir, rep_idx)
     calib_path = _calibration_path(outdir, rep_idx)
-    rep_metadata_path = _metadata_path(outdir, rep_idx)
+    # Only rep 0 writes the shared configuration.npz; other reps reuse it.
+    shared_meta_path = _shared_metadata_path(outdir)
+    rep_metadata_path = shared_meta_path if rep_idx == 0 else None
 
     info(
         "rep",
@@ -655,7 +675,6 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         _write_nucleolus_mesh_if_needed(ptc, outdir)
     _write_lattice_frame(frame, lattice_path)
     info("build", f"{label} lattice -> {os.path.basename(lattice_path)}")
-    _write_replicate_metadata(outdir, rep_idx, rep_metadata_path)
 
     if loops:
         loops_mod.write_loops_metadata(
@@ -709,7 +728,7 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         "trajectory": os.path.basename(traj_path),
         "lattice": os.path.basename(lattice_path),
         "calibration": os.path.basename(calib_path),
-        "metadata": os.path.basename(rep_metadata_path),
+        "metadata": os.path.basename(shared_meta_path),
         "seeds": seeds,
         "n_loops": int(len(loops)),
         "loop_stats": stats,
@@ -722,7 +741,6 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         "fire_ran": bool(fire_ran),
         "production_status": production_status,
     }
-    _write_json(_seed_record_path(outdir, rep_idx), seed_payload)
     return seed_payload
 
 
