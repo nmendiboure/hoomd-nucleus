@@ -11,6 +11,8 @@ Yeast nucleus initial configuration builder.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import gsd.hoomd
 
@@ -20,6 +22,9 @@ from nucleus._log import info
 _DIRS = np.array(
     [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
     dtype=float,
+)
+_DIRS_INT = (
+    (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1),
 )
 
 # rDNA starts on the SPB-facing nucleolar surface, then preferentially walks
@@ -187,11 +192,22 @@ def _fill_nucleolus_snake(start_key, n_beads, s_nuc, occupied):
 # ---------------------------------------------------------------------------
 
 def _free_neighbor_count(key, occupied, forbidden=None):
-    forbidden = forbidden or set()
     kx, ky, kz = key
+    if forbidden is None:
+        n = 0
+        if (kx + 1, ky, kz) not in occupied: n += 1
+        if (kx - 1, ky, kz) not in occupied: n += 1
+        if (kx, ky + 1, kz) not in occupied: n += 1
+        if (kx, ky - 1, kz) not in occupied: n += 1
+        if (kx, ky, kz + 1) not in occupied: n += 1
+        if (kx, ky, kz - 1) not in occupied: n += 1
+        return n
     n = 0
-    for d in _DIRS.astype(int):
-        nk = (kx + int(d[0]), ky + int(d[1]), kz + int(d[2]))
+    for nk in (
+        (kx + 1, ky, kz), (kx - 1, ky, kz),
+        (kx, ky + 1, kz), (kx, ky - 1, kz),
+        (kx, ky, kz + 1), (kx, ky, kz - 1),
+    ):
         if nk not in occupied and nk not in forbidden:
             n += 1
     return n
@@ -246,31 +262,51 @@ def _sample_in_ball(center, radius, occupied, R, rng, n_tries=1000, min_free_nei
 
 
 def _grow_arm(start, n_steps, occupied, R, bias, strength, rng, max_backtrack=2500, forbidden=None, target=None):
-    if n_steps == 0:
-        return [start.copy()]
+    """Biased SAW. Returns (positions, added_keys) on success, None on failure.
 
-    forbidden = forbidden or set()
+    On failure all keys added during the attempt have been discarded from
+    ``occupied`` already; on success ``added_keys`` lists the keys this call
+    deposited (in order, excluding ``start`` which the caller owns).
+    """
+    if n_steps == 0:
+        return [start.copy()], []
+
     if bias is None:
         bias_unit = None
     else:
-        nrm = float(np.linalg.norm(bias))
-        bias_unit = bias / nrm if nrm > 1e-9 else None
+        nrm = math.sqrt(float(bias[0]) ** 2 + float(bias[1]) ** 2 + float(bias[2]) ** 2)
+        bias_unit = (
+            (float(bias[0]) / nrm, float(bias[1]) / nrm, float(bias[2]) / nrm)
+            if nrm > 1e-9 else None
+        )
 
     pos = [start.copy()]
-    keys = [tuple(start.astype(int))]
+    start_key = (int(start[0]), int(start[1]), int(start[2]))
+    keys = [start_key]
+    cur_x, cur_y, cur_z = float(start[0]), float(start[1]), float(start[2])
     step = 1
     bt = 0
     total = 0
     max_total = max(200, n_steps) * 80
+    R_clip_sq = (R - 1.0) * (R - 1.0)
+    strength_f = float(strength)
 
     if target is not None:
-        target_int = tuple(np.round(target).astype(int).tolist())
-        s0 = tuple(np.round(start).astype(int).tolist())
-        man0 = sum(abs(target_int[i] - s0[i]) for i in range(3))
+        tx = int(round(float(target[0])))
+        ty = int(round(float(target[1])))
+        tz = int(round(float(target[2])))
+        target_int = (tx, ty, tz)
+        man0 = abs(tx - start_key[0]) + abs(ty - start_key[1]) + abs(tz - start_key[2])
         if man0 > n_steps or ((n_steps - man0) % 2) != 0:
             return None
     else:
         target_int = None
+
+    # Direction order is shuffled per step. Drawing 6 ints once per step is
+    # ~10x cheaper than rebuilding a numpy view of _DIRS.
+    rng_random = rng.random
+    rng_integers = rng.integers
+    perm_buf = [0, 1, 2, 3, 4, 5]
 
     while step <= n_steps:
         total += 1
@@ -279,47 +315,85 @@ def _grow_arm(start, n_steps, occupied, R, bias, strength, rng, max_backtrack=25
                 occupied.discard(k)
             return None
 
-        cur = pos[-1]
         if target is not None:
-            v = target - cur
-            nrm = float(np.linalg.norm(v))
+            vx = float(target[0]) - cur_x
+            vy = float(target[1]) - cur_y
+            vz = float(target[2]) - cur_z
+            nrm = math.sqrt(vx * vx + vy * vy + vz * vz)
             if nrm > 1e-9:
-                bias_unit = v / nrm
+                bias_unit = (vx / nrm, vy / nrm, vz / nrm)
 
         remaining_after = n_steps - step
         is_last = step == n_steps
-        valid = []
-        dirs = _DIRS.copy()
-        rng.shuffle(dirs)
 
-        for d in dirs:
-            nxt = cur + d
-            key = tuple(nxt.astype(int))
-            if key in occupied or key in forbidden:
+        # Fisher-Yates on a 6-element list (in place).
+        for i in range(5, 0, -1):
+            j = int(rng_integers(0, i + 1))
+            perm_buf[i], perm_buf[j] = perm_buf[j], perm_buf[i]
+
+        valid_keys = []
+        valid_w = []
+        total_w = 0.0
+        b0 = b1 = b2 = 0.0
+        if bias_unit is not None:
+            b0, b1, b2 = bias_unit
+
+        for di in perm_buf:
+            dx, dy, dz = _DIRS_INT[di]
+            nx_i = int(cur_x) + dx
+            ny_i = int(cur_y) + dy
+            nz_i = int(cur_z) + dz
+            key = (nx_i, ny_i, nz_i)
+            if key in occupied:
                 continue
-            if np.linalg.norm(nxt) > R - 1.0:
+            if forbidden is not None and key in forbidden:
+                continue
+            if nx_i * nx_i + ny_i * ny_i + nz_i * nz_i > R_clip_sq:
                 continue
 
             if target_int is not None:
-                man = sum(abs(target_int[i] - key[i]) for i in range(3))
+                man = (
+                    abs(target_int[0] - nx_i)
+                    + abs(target_int[1] - ny_i)
+                    + abs(target_int[2] - nz_i)
+                )
                 if is_last:
                     if man != 0:
                         continue
                 else:
                     if man == 0 or man > remaining_after:
                         continue
-                    if ((remaining_after - man) % 2) != 0:
+                    if ((remaining_after - man) & 1) != 0:
                         continue
 
             if bias_unit is None:
                 w = 1.0
             else:
-                w = float(np.exp(float(strength) * np.dot(d, bias_unit)))
-            # Prefer locally open sites; this strongly reduces future dead ends.
-            openness = 1 + _free_neighbor_count(key, occupied, forbidden)
-            valid.append((nxt, key, w * openness))
+                w = math.exp(strength_f * (dx * b0 + dy * b1 + dz * b2))
+            # Inline _free_neighbor_count is ~3x faster than the function call.
+            openness = 1
+            if forbidden is None:
+                if (nx_i + 1, ny_i, nz_i) not in occupied: openness += 1
+                if (nx_i - 1, ny_i, nz_i) not in occupied: openness += 1
+                if (nx_i, ny_i + 1, nz_i) not in occupied: openness += 1
+                if (nx_i, ny_i - 1, nz_i) not in occupied: openness += 1
+                if (nx_i, ny_i, nz_i + 1) not in occupied: openness += 1
+                if (nx_i, ny_i, nz_i - 1) not in occupied: openness += 1
+            else:
+                for nk in (
+                    (nx_i + 1, ny_i, nz_i), (nx_i - 1, ny_i, nz_i),
+                    (nx_i, ny_i + 1, nz_i), (nx_i, ny_i - 1, nz_i),
+                    (nx_i, ny_i, nz_i + 1), (nx_i, ny_i, nz_i - 1),
+                ):
+                    if nk not in occupied and nk not in forbidden:
+                        openness += 1
 
-        if not valid:
+            wtot = w * openness
+            valid_keys.append(key)
+            valid_w.append(wtot)
+            total_w += wtot
+
+        if not valid_keys:
             if bt >= max_backtrack or len(pos) <= 1:
                 for k in keys[1:]:
                     occupied.discard(k)
@@ -327,31 +401,45 @@ def _grow_arm(start, n_steps, occupied, R, bias, strength, rng, max_backtrack=25
             rm = keys.pop()
             occupied.discard(rm)
             pos.pop()
+            cur_x, cur_y, cur_z = float(pos[-1][0]), float(pos[-1][1]), float(pos[-1][2])
             step -= 1
             bt += 1
             continue
 
-        weights = np.array([v[2] for v in valid], dtype=float)
-        weights /= weights.sum()
-        choice = int(rng.choice(len(valid), p=weights))
-        nxt, key, _ = valid[choice]
+        # Weighted choice via prefix-sum walk (fast for size <= 6).
+        r = rng_random() * total_w
+        acc = 0.0
+        choice = len(valid_keys) - 1
+        for i in range(len(valid_keys)):
+            acc += valid_w[i]
+            if acc >= r:
+                choice = i
+                break
+        key = valid_keys[choice]
+        nx_i, ny_i, nz_i = key
+        nxt = np.array([float(nx_i), float(ny_i), float(nz_i)])
         pos.append(nxt)
         keys.append(key)
         occupied.add(key)
+        cur_x, cur_y, cur_z = float(nx_i), float(ny_i), float(nz_i)
         step += 1
         bt = 0
 
-    return pos
+    return pos, keys[1:]
 
 
 def _grow_arm_safe(start, n_steps, occupied, R, bias, strength, rng, n_attempts=96, label="arm", forbidden=None, target=None):
-    for _ in range(int(n_attempts)):
-        snap = set(occupied)
+    """Run _grow_arm until success or exhaustion.
+
+    Returns ``(positions, added_keys, attempts_used)``. No defensive snapshot
+    of ``occupied`` is taken: ``_grow_arm`` already cleans up its own keys on
+    failure, so failed attempts leave ``occupied`` exactly as it was on entry.
+    """
+    for k in range(int(n_attempts)):
         result = _grow_arm(start, n_steps, occupied, R, bias, strength, rng, forbidden=forbidden, target=target)
         if result is not None:
-            return result
-        occupied.clear()
-        occupied.update(snap)
+            pos, added = result
+            return pos, added, k + 1
     raise RuntimeError(
         f"[build] biased SAW failed for '{label}' (n={n_steps}). "
         "The lattice is too crowded or the target is unreachable. Try a larger "
@@ -458,7 +546,11 @@ def set_chromosomes(protocol, npz_path=None):
     chr_order = sorted(range(gn.N_CHR), key=lambda c: -l_poly[c])
     anti_spb = np.array([float(protocol.rabl_anti_spb_bias), 0.0, 0.0])
     anti_spb /= max(np.linalg.norm(anti_spb), 1.0e-12)
-    attempts = int(protocol.saw_attempts)
+    saw_attempts = int(protocol.saw_attempts)
+    chr_attempts_max = int(getattr(protocol, "chr_attempts", 48))
+    if chr_attempts_max < 1:
+        raise ValueError("chr_attempts must be >= 1")
+    attempt_stats = []  # (chr_index, attempts_used, total_saw_attempts)
 
     for c in chr_order:
         n = int(l_poly[c])
@@ -468,8 +560,9 @@ def set_chromosomes(protocol, npz_path=None):
         n_left = cen_loc
         is_xii = c == c12
 
-        for attempt in range(48):
-            snap = set(occupied)
+        for attempt in range(chr_attempts_max):
+            added_keys = []  # everything we deposit during this attempt
+            saw_used = 0     # cumulative SAW retries across all arms
             try:
                 cen_pos, cen_key = _sample_in_ball(
                     spb_lat,
@@ -481,6 +574,7 @@ def set_chromosomes(protocol, npz_path=None):
                     forbidden=s_nuc,
                 )
                 occupied.add(cen_key)
+                added_keys.append(cen_key)
                 positions[cen_g] = cen_pos
 
                 theta = float(rng.uniform(0, 2 * np.pi))
@@ -492,7 +586,7 @@ def set_chromosomes(protocol, npz_path=None):
                 bias_right /= np.linalg.norm(bias_right)
 
                 if n_left > 0:
-                    arm = _grow_arm_safe(
+                    arm, arm_keys, used = _grow_arm_safe(
                         cen_pos,
                         n_left,
                         occupied,
@@ -500,10 +594,12 @@ def set_chromosomes(protocol, npz_path=None):
                         bias=bias_left,
                         strength=float(protocol.saw_bias_strength),
                         rng=rng,
-                        n_attempts=attempts,
+                        n_attempts=saw_attempts,
                         label=f"chr{c + 1}_left",
                         forbidden=s_nuc,
                     )
+                    added_keys.extend(arm_keys)
+                    saw_used += used
                     for k in range(1, n_left + 1):
                         positions[s + cen_loc - k] = arm[k]
 
@@ -514,9 +610,12 @@ def set_chromosomes(protocol, npz_path=None):
                             f"[build] chr XII cannot bridge cen local {cen_loc} "
                             f"to rDNA local {rdna_first_local}; n_bridge={n_bridge}."
                         )
+                    # Free the reserved bridge endpoint so the SAW can land on it.
+                    # On bridge failure we restore it before propagating; on
+                    # bridge success the SAW itself re-adds the endpoint key.
                     occupied.discard(bridge_endpoint_key)
                     try:
-                        arm = _grow_arm_safe(
+                        arm, arm_keys, used = _grow_arm_safe(
                             cen_pos,
                             n_bridge,
                             occupied,
@@ -524,7 +623,7 @@ def set_chromosomes(protocol, npz_path=None):
                             bias=bridge_endpoint - cen_pos,
                             strength=float(protocol.saw_bridge_strength),
                             rng=rng,
-                            n_attempts=attempts,
+                            n_attempts=saw_attempts,
                             label="chr12_bridge",
                             forbidden=s_nuc,
                             target=bridge_endpoint,
@@ -532,12 +631,14 @@ def set_chromosomes(protocol, npz_path=None):
                     except RuntimeError:
                         occupied.add(bridge_endpoint_key)
                         raise
+                    added_keys.extend(arm_keys)
+                    saw_used += used
                     for k in range(1, n_bridge + 1):
                         positions[s + cen_loc + k] = arm[k]
 
                     n_tail = n - 1 - rdna_last_local
                     if n_tail > 0:
-                        arm = _grow_arm_safe(
+                        arm, arm_keys, used = _grow_arm_safe(
                             rdna_last_pos,
                             n_tail,
                             occupied,
@@ -545,16 +646,18 @@ def set_chromosomes(protocol, npz_path=None):
                             bias=anti_spb,
                             strength=float(protocol.saw_bias_strength),
                             rng=rng,
-                            n_attempts=attempts,
+                            n_attempts=saw_attempts,
                             label="chr12_tail",
                             forbidden=None,
                         )
+                        added_keys.extend(arm_keys)
+                        saw_used += used
                         for k in range(1, n_tail + 1):
                             positions[s + rdna_last_local + k] = arm[k]
                 else:
                     n_right = n - 1 - cen_loc
                     if n_right > 0:
-                        arm = _grow_arm_safe(
+                        arm, arm_keys, used = _grow_arm_safe(
                             cen_pos,
                             n_right,
                             occupied,
@@ -562,17 +665,24 @@ def set_chromosomes(protocol, npz_path=None):
                             bias=bias_right,
                             strength=float(protocol.saw_bias_strength),
                             rng=rng,
-                            n_attempts=attempts,
+                            n_attempts=saw_attempts,
                             label=f"chr{c + 1}_right",
                             forbidden=s_nuc,
                         )
+                        added_keys.extend(arm_keys)
+                        saw_used += used
                         for k in range(1, n_right + 1):
                             positions[s + cen_loc + k] = arm[k]
+                attempt_stats.append((c, attempt + 1, saw_used))
                 break
             except RuntimeError:
-                occupied.clear()
-                occupied.update(snap)
-                if attempt == 47:
+                for k in added_keys:
+                    occupied.discard(k)
+                # bridge_endpoint_key was reserved before the chromosome loop
+                # and must survive every chr-12 retry.
+                if is_xii:
+                    occupied.add(bridge_endpoint_key)
+                if attempt == chr_attempts_max - 1:
                     raise
 
     # Break lattice symmetry without creating wall hits.
@@ -662,6 +772,15 @@ def set_chromosomes(protocol, npz_path=None):
          f"| rDNA occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
     info("build",
          f"{len(bonds_group)} bonds | {len(angles_group)} angles | lattice fill {global_packing:.2f}")
+
+    if attempt_stats:
+        chr_max = max(a for _, a, _ in attempt_stats)
+        chr_total = sum(a for _, a, _ in attempt_stats)
+        saw_total = sum(s for _, _, s in attempt_stats)
+        saw_max = max(s for _, _, s in attempt_stats)
+        info("build",
+             f"placement: {chr_total} chr-attempts (max {chr_max}/{chr_attempts_max}) | "
+             f"{saw_total} SAW-attempts (max {saw_max}/{saw_attempts} per chrom)")
 
     if npz_path:
         np.savez(

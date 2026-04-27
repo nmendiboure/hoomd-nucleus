@@ -70,7 +70,7 @@ def _make_pair_force(ptc, include_nucleolus_attraction: bool):
     eps = float(ptc.lj_epsilon)
     r_wca = float(ptc.lj_r_cut) if float(ptc.lj_r_cut) > 0.0 else 2 ** (1 / 6) * sigma
 
-    nlist = hoomd.md.nlist.Cell(buffer=0.4, exclusions=[])
+    nlist = hoomd.md.nlist.Cell(buffer=float(ptc.nlist_buffer), exclusions=[])
     pair = hoomd.md.pair.ForceShiftedLJ(nlist=nlist, default_r_cut=r_wca)
 
     for i, t1 in enumerate(gn.BEAD_TYPES):

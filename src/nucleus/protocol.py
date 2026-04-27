@@ -37,6 +37,7 @@ class Protocol:
         self.saw_bias_strength = 1.0
         self.saw_bridge_strength = 2.0
         self.saw_attempts = 96
+        self.chr_attempts = 48
         self.rabl_anti_spb_bias = 1.0
         self.rabl_lateral_bias = 0.6
 
@@ -95,6 +96,11 @@ class Protocol:
         self.n_fire_full_blocks = 15
         self.n_fire_steps = 1000
         self.fire_dump_period = 200
+
+        # Neighbor list (Cell). Larger buffer = fewer rebuilds at the cost of
+        # more pairs in the list. 0.5 is a good default for Langevin at dt=0.005;
+        # GPU runs typically benefit from 0.6–0.8.
+        self.nlist_buffer = 0.5
 
         # Production
         self.dt_langevin = 0.005
@@ -221,6 +227,12 @@ class Protocol:
             raise ValueError("nucleolus_pack_margin must be >= 1.0")
         if float(self.init_jitter) < 0.0:
             raise ValueError("init_jitter must be >= 0")
+        if int(self.saw_attempts) <= 0:
+            raise ValueError("saw_attempts must be >= 1")
+        if int(self.chr_attempts) <= 0:
+            raise ValueError("chr_attempts must be >= 1")
+        if float(self.nlist_buffer) <= 0.0:
+            raise ValueError("nlist_buffer must be > 0")
         if float(self.r0_fene) <= 1.05:
             raise ValueError("r0_fene must be > 1.05 sigma")
         if float(self.dt_fire) <= 0.0 or float(self.dt_langevin) <= 0.0:

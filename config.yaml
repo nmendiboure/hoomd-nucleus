@@ -25,7 +25,8 @@ nucleolus_pack_margin:      1.15
 init_jitter:          0.04
 saw_bias_strength:    1.0
 saw_bridge_strength:  2.0
-saw_attempts:         96
+saw_attempts:         24    # SAW retries per arm (lower = faster, may not converge)
+chr_attempts:         12     # full chromosome rebuilds per chromosome before failing
 rabl_anti_spb_bias:   1.0
 rabl_lateral_bias:    0.6
 
@@ -89,6 +90,12 @@ n_fire_core_blocks:    50
 n_fire_full_blocks:    50
 n_fire_steps:          1000
 fire_dump_period:      5000
+
+# ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
+# Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
+# at the cost of more pairs per timestep. 0.5 is a good Langevin default;
+# 0.6–0.8 often wins more on GPU.
+nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
