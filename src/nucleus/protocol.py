@@ -21,6 +21,7 @@ class Protocol:
         self.rabl_cen_shell = 5.0
         self.blender = False
         self.notice_level = 2
+        self.device = "auto"
 
         # Nucleolus geometry
         self.nucleolus_auto_axes = True
@@ -187,6 +188,9 @@ class Protocol:
     def _validate(self):
         if self.seed is None:
             raise ValueError("seed must be set in the config file")
+        if str(self.device).strip().lower() not in {"auto", "cpu", "gpu"}:
+            raise ValueError("device must be 'auto', 'cpu' or 'gpu'")
+        self.device = str(self.device).strip().lower()
         if int(self.bin_size) <= 0:
             raise ValueError("bin_size must be > 0")
         if float(self.nucleus_radius) <= 3.0:
@@ -274,6 +278,8 @@ class Protocol:
         # physical state and must be excluded from the cache key.
         excluded = {
             "nucleolus_center",
+            "device",
+            "notice_level",
             "production_replicates",
             "production_overwrite",
             "hic_enable",

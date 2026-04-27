@@ -32,15 +32,35 @@ def check_barcode(barcode: str, data: str, config_path: str) -> bool:
     return True
 
 
-def get_device(notice_level: int = 2):
-    """Initialise HOOMD on GPU if available, otherwise CPU."""
+def get_device(notice_level: int = 2, device: str = "auto"):
+    """Initialise HOOMD on the requested device.
+
+    device:
+        "auto" — try GPU, fall back to CPU.
+        "gpu"  — force GPU (raises RuntimeError if unavailable).
+        "cpu"  — force CPU.
+    """
+    choice = str(device).strip().lower()
+    if choice not in {"auto", "cpu", "gpu"}:
+        raise ValueError(f"device must be 'auto', 'cpu' or 'gpu' (got '{device}')")
+
+    if choice == "cpu":
+        dev = hoomd.device.CPU(notice_level=notice_level)
+        info("setup", "device CPU (forced)")
+        return dev
+
+    if choice == "gpu":
+        dev = hoomd.device.GPU(notice_level=notice_level)
+        info("setup", f"device GPU forced ({dev.device})")
+        return dev
+
     try:
-        device = hoomd.device.GPU(notice_level=notice_level)
-        info("setup", f"device GPU ({device.device})")
+        dev = hoomd.device.GPU(notice_level=notice_level)
+        info("setup", f"device GPU ({dev.device})")
     except RuntimeError:
-        device = hoomd.device.CPU(notice_level=notice_level)
+        dev = hoomd.device.CPU(notice_level=notice_level)
         info("setup", "device CPU")
-    return device
+    return dev
 
 
 # ---------------------------------------------------------------------------

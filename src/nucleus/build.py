@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 import gsd.hoomd
+from tqdm import tqdm
 
 import nucleus.genome as gn
 from nucleus._log import info
@@ -825,6 +826,7 @@ def fire_calibration(
     n_steps=None,
     max_displacement=None,
     label="FIRE",
+    colour=None,
 ):
     """Run a capped FIRE minimization while keeping the SPB fixed."""
     import hoomd
@@ -863,12 +865,23 @@ def fire_calibration(
     simulation.run(0)
     e0 = thermo.potential_energy / n_particles
 
+    bar = tqdm(
+        total=n_blocks,
+        desc=label,
+        colour=colour,
+        leave=True,
+        bar_format="{desc:<24}{percentage:3.0f}%|{bar:50}{r_bar}",
+    )
     blocks_used = n_blocks
-    for i in range(n_blocks):
-        simulation.run(n_steps)
-        if fire.converged:
-            blocks_used = i + 1
-            break
+    try:
+        for i in range(n_blocks):
+            simulation.run(n_steps)
+            bar.update(1)
+            if fire.converged:
+                blocks_used = i + 1
+                break
+    finally:
+        bar.close()
 
     e1 = thermo.potential_energy / n_particles
     status = "converged" if fire.converged else "max blocks"

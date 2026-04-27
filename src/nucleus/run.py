@@ -405,6 +405,7 @@ def _run_fire_for_replicate(
         n_blocks=int(ptc.n_fire_core_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} core",
+        colour="blue",
     )
     build.fire_calibration(
         simulation=simulation,
@@ -417,6 +418,7 @@ def _run_fire_for_replicate(
         n_blocks=int(ptc.n_fire_full_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} full",
+        colour="green",
     )
 
     elapsed = time.time() - t0
@@ -489,7 +491,7 @@ def _run_production_for_replicate(
         loops=loops,
     )
 
-    update_every = min(5000, max(1, int(ptc.n_run_steps)))
+    update_every = min(10_000, max(1, int(ptc.n_run_steps)))
     sim.operations.updaters.append(hoomd.update.CustomUpdater(
         action=custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every),
         trigger=update_every,
@@ -746,7 +748,7 @@ def run(config_path: str, outdir: str = None):
     if bool(ptc.production_overwrite):
         _remove_old_replicate_outputs(out)
 
-    device = md.get_device(int(ptc.notice_level))
+    device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
 
     _log_protocol_summary(ptc, out)
 
