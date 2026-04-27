@@ -547,9 +547,7 @@ def set_chromosomes(protocol, npz_path=None):
     anti_spb = np.array([float(protocol.rabl_anti_spb_bias), 0.0, 0.0])
     anti_spb /= max(np.linalg.norm(anti_spb), 1.0e-12)
     saw_attempts = int(protocol.saw_attempts)
-    chr_attempts_max = int(getattr(protocol, "chr_attempts", 48))
-    if chr_attempts_max < 1:
-        raise ValueError("chr_attempts must be >= 1")
+    chr_attempts_max = int(protocol.chr_attempts)
     attempt_stats = []  # (chr_index, attempts_used, total_saw_attempts)
 
     for c in chr_order:

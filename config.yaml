@@ -5,7 +5,7 @@
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
 bin_size:              5000      # bp / bead
-nucleus_radius:        18.0      # sigma; with bead_length=50 nm → R ~ 1 µm
+nucleus_radius:        18.0      # sigma; ~1 µm for 50 nm beads
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
@@ -25,8 +25,8 @@ nucleolus_pack_margin:      1.15
 init_jitter:          0.04
 saw_bias_strength:    1.0
 saw_bridge_strength:  2.0
-saw_attempts:         24    # SAW retries per arm (lower = faster, may not converge)
-chr_attempts:         12     # full chromosome rebuilds per chromosome before failing
+saw_attempts:         96     # SAW retries per arm (lower = faster, may not converge)
+chr_attempts:         48     # full chromosome rebuilds per chromosome before failing
 rabl_anti_spb_bias:   1.0
 rabl_lateral_bias:    0.6
 
@@ -64,7 +64,6 @@ loops_exclude_cen_kb:          10.0    # half-width forbidden around CEN
 loops_exclude_telo_kb:          5.0    # forbidden window at chromosome ends
 loops_min_gap_kb:               5.0    # min DNA gap between two loops
 loops_bond_k:                  20.0    # ~ k_fene; smc ring is near-rigid
-loops_ramp_steps:              4000    # equilibration steps used to ramp k from 0
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
 lj_epsilon:  1.0
@@ -74,10 +73,7 @@ lj_r_cut:    1.122462048309373
 lj_kt:       1.0
 
 # ─── Physical metadata ─────────────────────────────────────── [metadata] ───
-# Used only for reporting. seconds_per_tau requires MSD calibration.
-temp:             300
-bead_length:      5.0e-8
-bead_mass:        5.0e-9
+# seconds_per_tau requires MSD calibration; leave 0 if you don't have one.
 langevin_gamma:   1.0
 seconds_per_tau:  0.0
 
@@ -99,11 +95,9 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
-n_run_steps:           100000
-run_dump_period:          500
+n_run_steps:          300_000
+run_dump_period:        6_000
 production_replicates:     30
-production_seed_offset:     1
-production_seed_stride:     1
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────

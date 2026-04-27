@@ -44,38 +44,6 @@ def get_device(notice_level: int = 2):
 
 
 # ---------------------------------------------------------------------------
-# Physical / reduced time reporting
-# ---------------------------------------------------------------------------
-
-def get_tau_inertial(bead_length: float, bead_mass: float, T: float,
-                     lj_mass: float = 1.0, lj_sigma: float = 1.0,
-                     lj_kt: float = 1.0) -> float:
-    """
-    Inertial LJ time unit in seconds.
-
-    This is useful as metadata, but it should not be treated as a calibrated
-    chromatin clock. For biological contact lifetimes, calibrate reduced time
-    against an experimental locus MSD and set seconds_per_tau in config.yaml.
-    """
-    kB = 1.380649e-23
-    s = bead_length * lj_sigma
-    m = bead_mass * lj_mass
-    e = kB * T * lj_kt
-    return ((m * s * s) / e) ** 0.5
-
-
-def get_total_simu_time(seconds_per_tau: float, dt: float, n_steps: int) -> float:
-    return seconds_per_tau * dt * n_steps
-
-
-# Backward-compatible name used by older run.py versions.
-def get_tau(bead_length: float, bead_mass: float, T: float,
-            lj_mass: float = 1.0, lj_sigma: float = 1.0,
-            lj_kt: float = 1.0) -> float:
-    return round(get_tau_inertial(bead_length, bead_mass, T, lj_mass, lj_sigma, lj_kt), 6)
-
-
-# ---------------------------------------------------------------------------
 # Blender sphere (optional visualisation mesh)
 # ---------------------------------------------------------------------------
 

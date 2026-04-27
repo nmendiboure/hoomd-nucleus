@@ -78,12 +78,8 @@ class Protocol:
         self.loops_exclude_telo_kb = 5.0
         self.loops_min_gap_kb = 5.0
         self.loops_bond_k = 30.0
-        self.loops_ramp_steps = 4000
 
-        # Physical metadata (reduced units; seconds_per_tau requires MSD calibration)
-        self.temp = 300.0
-        self.bead_length = 5.0e-8
-        self.bead_mass = 5.0e-9
+        # Physical metadata (seconds_per_tau requires MSD calibration)
         self.seconds_per_tau = 0.0
         self.langevin_gamma = 1.0
 
@@ -107,8 +103,6 @@ class Protocol:
         self.n_run_steps = 100000
         self.run_dump_period = 1000
         self.production_replicates = 1
-        self.production_seed_offset = 1
-        self.production_seed_stride = 1
         self.production_overwrite = True
 
         # Synthetic Hi-C postprocessing
@@ -137,10 +131,6 @@ class Protocol:
         self._set_seed(int(self.seed))
         self._convert_degrees_to_radians()
 
-        self.spb_position = np.array(
-            [-self.spb_wall_fraction * self.nucleus_radius, 0.0, 0.0],
-            dtype=float,
-        )
         self.nucleolus_center = np.array(
             [self.nucleolus_center_fraction * self.nucleus_radius, 0.0, 0.0],
             dtype=float,
@@ -241,8 +231,6 @@ class Protocol:
             raise ValueError("n_run_steps must be >= 0")
         if int(self.production_replicates) <= 0:
             raise ValueError("production_replicates must be >= 1")
-        if int(self.production_seed_stride) <= 0:
-            raise ValueError("production_seed_stride must be >= 1")
         if int(self.hic_frame_start) < 0:
             raise ValueError("hic_frame_start must be >= 0")
         if self.hic_frame_stop is not None and int(self.hic_frame_stop) <= int(self.hic_frame_start):
@@ -277,8 +265,6 @@ class Protocol:
                 raise ValueError("loops_min_gap_kb must be >= 0")
             if float(self.loops_bond_k) < 0.0:
                 raise ValueError("loops_bond_k must be >= 0")
-            if int(self.loops_ramp_steps) < 0:
-                raise ValueError("loops_ramp_steps must be >= 0")
 
     def _convert_degrees_to_radians(self):
         self.r0_angle = float(np.radians(float(self.r0_angle)))
@@ -287,14 +273,23 @@ class Protocol:
         # Sampling and post-processing knobs do not affect the equilibrated
         # physical state and must be excluded from the cache key.
         excluded = {
-            "spb_position", "nucleolus_center",
-            "production_replicates", "production_seed_offset",
-            "production_seed_stride", "production_overwrite",
-            "hic_enable", "hic_contact_radius", "hic_gaussian_sigma",
-            "hic_frame_start", "hic_frame_stop", "hic_frame_stride",
-            "hic_ignore_diagonal", "hic_ignore_neighbors", "hic_normalize",
-            "hic_output_prefix", "hic_block_size",
-            "hic_plot_enable", "hic_plot_dpi", "hic_plot_formats",
+            "nucleolus_center",
+            "production_replicates",
+            "production_overwrite",
+            "hic_enable",
+            "hic_contact_radius",
+            "hic_gaussian_sigma",
+            "hic_frame_start",
+            "hic_frame_stop",
+            "hic_frame_stride",
+            "hic_ignore_diagonal",
+            "hic_ignore_neighbors",
+            "hic_normalize",
+            "hic_output_prefix",
+            "hic_block_size",
+            "hic_plot_enable",
+            "hic_plot_dpi",
+            "hic_plot_formats",
         }
         payload = {
             k: v for k, v in self.__dict__.items()
