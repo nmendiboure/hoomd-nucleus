@@ -27,7 +27,7 @@ nucleolus_pack_margin:      1.15
 #              forces; chromatin exclusion via WCA cores).
 # 'field'    : two analytic Custom CPU forces (NucleolarField anchor +
 #              NucleolusExclusionField pushing chromatin out). No filler beads.
-nucleole_type:                 scaffold
+nucleole_type:  field
 
 # Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
 nucleolar_scaffold_count:      auto    # 'auto' or integer
@@ -56,7 +56,7 @@ r_cut_nucleolus:               2.5
 epsilon_chromatin_nucleolus:   0.25
 r_cut_chromatin_nucleolus:     1.6
 nucleolar_field_k:             20   # rDNA(+scaffold) anchor in the ellipsoid
-nucleolus_exclusion_k:         20   # used only in nucleole_type=field mode
+nucleolus_exclusion_k:         10   # used only in nucleole_type=field mode
 
 # ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25
