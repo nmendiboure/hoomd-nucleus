@@ -109,7 +109,7 @@ def bead_type_of(chr_idx: int, local_idx: int, n_beads: int, bin_size: int) -> s
     start_bp, end_bp = bead_bp_interval(local_idx, bin_size, CHR_LENGTHS_BP[chr_idx])
 
     if chr_idx == RDNA_CHR_IDX:
-        if end_bp > RDNA_START_BP and start_bp < RDNA_END_BP:
+        if end_bp > RDNA_START_BP and start_bp < RDNA_FULL_END_BP:
             return "rdna"
 
     if start_bp <= CEN_POS_BP[chr_idx] < end_bp:
