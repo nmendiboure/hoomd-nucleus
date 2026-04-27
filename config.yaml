@@ -22,6 +22,13 @@ nucleolus_b:                14.0
 nucleolus_c:                14.0
 nucleolus_pack_margin:      1.15
 
+# ─── Non-genomic nucleolar scaffold ────────────────────────── [tunable] ────
+# Beads filling the nucleolar ellipsoid alongside the genomic rDNA chain.
+# These are non-genomic (excluded from Hi-C) and provide LLPS-style cohesion
+# via the standard pair forces (no Custom CPU forces, GPU-friendly).
+nucleolar_scaffold_count:      auto    # 'auto' or integer
+nucleolar_scaffold_occupancy:  0.15    # target |inside| / |S_nuc| if auto
+
 # ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
 init_jitter:          0.04
 saw_bias_strength:    1.0
@@ -44,8 +51,7 @@ epsilon_nucleolus:             1.0
 r_cut_nucleolus:               2.5
 epsilon_chromatin_nucleolus:   0.25
 r_cut_chromatin_nucleolus:     1.6
-nucleolar_field_k:             10.0   # keeps rDNA inside the nucleolar ellipsoid
-nucleolus_exclusion_k:         5.0    # keeps dna/cen/telo outside the nucleolar ellipsoid
+nucleolar_field_k:             20.0   # anchor for the rDNA+scaffold condensate (low k)
 
 # ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
 telomere_peripheral_k:              0.25
@@ -56,21 +62,21 @@ telomere_target_radius_fraction:    0.88
 # production replicate and ramped to full stiffness. Distribution is
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
 # loops cannot span a centromere or overlap each other.
-loops_enable:                  true
-loops_mean_spacing_kb:         40.0    # average spacing between loops
-loops_size_min_kb:             10.0
-loops_size_max_kb:            100.0
-loops_size_mean_kb:            25.0
-loops_exclude_cen_kb:          10.0    # half-width forbidden around CEN
-loops_exclude_telo_kb:          5.0    # forbidden window at chromosome ends
-loops_min_gap_kb:               5.0    # min DNA gap between two loops
-loops_bond_k:                  20.0    # ~ k_fene; smc ring is near-rigid
+loops_enable:                  false
+loops_mean_spacing_kb:         10.0    # average spacing between loops
+loops_size_min_kb:              8.0      # avoid tiny local loops
+loops_size_max_kb:             35.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            12.0      # most loops remain short
+loops_exclude_cen_kb:          20.0      # avoid overconstraining pericentromeres first
+loops_exclude_telo_kb:         10.0      # avoid artificial end-looping
+loops_min_gap_kb:              10.0      # avoid loop pileups
+loops_bond_k:                   5.0      # weak/moderate harmonic loop restraint
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
 lj_epsilon:  1.0
 lj_sigma:    1.0
 lj_mass:     1.0
-lj_r_cut:    1.122462048309373
+lj_r_cut:    1.122462
 lj_kt:       1.0
 
 # ─── Physical metadata ─────────────────────────────────────── [metadata] ───
@@ -86,7 +92,7 @@ fire_max_displacement: 0.05
 n_fire_core_blocks:    50
 n_fire_full_blocks:    50
 n_fire_steps:          1000
-fire_dump_period:      500
+fire_dump_period:      5000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)

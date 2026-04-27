@@ -90,6 +90,7 @@ def make_blender_sphere(radius: float, path: str):
     bpy.context.view_layer.objects.active = bpy.context.object
     bpy.context.object.select_set(True)
     bpy.ops.wm.obj_export(filepath=path)
+    os.remove(path.replace(".obj", ".mtl"))
     print(f"Sphere mesh saved → {path}")
 
 
@@ -135,3 +136,4 @@ def make_blender_ellipsoid(center, axes, path: str, *, name: str = "nucleolus"):
         f"{path} | center=({center[0]:.3g}, {center[1]:.3g}, {center[2]:.3g}) "
         f"axes=({axes[0]:.3g}, {axes[1]:.3g}, {axes[2]:.3g})"
     )
+    os.remove(path.replace(".obj", ".mtl"))

@@ -61,8 +61,8 @@ CEN_POS_BP = [
 # The reference sequence only contains one annotated rDNA unit, whereas the
 # biological rDNA array contains many tandem copies. In this coarse-grain
 # model, the chr XII right-arm beads from RDNA_START_BP onward are the genomic
-# rDNA chain visible to Hi-C. The nucleolar compartment itself is maintained
-# by analytic force fields (no non-genomic filler particles).
+# rDNA chain visible to Hi-C. Additional nucleolar material is represented by
+# non-genomic "nuc_scaffold" beads, not by extra genomic rDNA copies.
 RDNA_CHR_IDX = 11
 RDNA_START_BP = 450000
 RDNA_END_BP = 490000
@@ -71,9 +71,9 @@ RDNA_FULL_END_BP = CHR_LENGTHS_BP[RDNA_CHR_IDX]
 # ---------------------------------------------------------------------------
 # Bead types (order matters: used as HOOMD type indices)
 # ---------------------------------------------------------------------------
-BEAD_TYPES = ["dna", "cen", "telo", "rdna", "spb"]
+BEAD_TYPES = ["dna", "cen", "telo", "rdna", "nuc_scaffold", "spb"]
 CHROMATIN_TYPES = ["dna", "cen", "telo", "rdna"]
-NUCLEOLAR_TYPES = ["rdna"]
+NUCLEOLAR_TYPES = ["rdna", "nuc_scaffold"]
 NON_NUCLEOLAR_CHROMATIN_TYPES = ["dna", "cen", "telo"]
 
 

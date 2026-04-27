@@ -5,8 +5,10 @@ Yeast nucleus initial configuration builder.
 - Rabl-like centromere clustering at a fixed SPB.
 - Clipped anti-SPB nucleolar ellipsoid (auto-calibrated volume fraction).
 - Chr XII rDNA beads placed inside the nucleolar compartment.
-- The nucleolus is an ellipsoidal compartment maintained by analytic force
-  fields (rDNA confinement + non-rDNA chromatin exclusion).
+- Non-genomic nucleolar scaffold beads fill the ellipsoid around the rDNA.
+  These beads are excluded from Hi-C by construction (n_chrom slicing) and
+  carry their own bead type so pair interactions are routed through standard
+  GPU-native HOOMD forces (no Custom CPU forces in the hot path).
 """
 
 from __future__ import annotations
@@ -186,6 +188,34 @@ def _fill_nucleolus_snake(start_key, n_beads, s_nuc, occupied):
         dir_state.pop()
 
     return chain
+
+
+# ---------------------------------------------------------------------------
+# Scaffold helpers
+# ---------------------------------------------------------------------------
+
+def _resolve_scaffold_count(protocol, n_rdna_chain, n_s_nuc):
+    raw = protocol.nucleolar_scaffold_count
+    if isinstance(raw, str) and raw.lower() == "auto":
+        target_particles = int(round(float(protocol.nucleolar_scaffold_occupancy) * n_s_nuc))
+        return max(0, target_particles - int(n_rdna_chain))
+    return int(raw)
+
+
+def _choose_scaffold_sites(s_nuc, occupied, n_scaffold, rng):
+    if n_scaffold <= 0:
+        return []
+    free = np.array(sorted(s_nuc - occupied), dtype=int)
+    if len(free) < n_scaffold:
+        raise RuntimeError(
+            f"[build] only {len(free)} free nucleolar sites remain for "
+            f"{n_scaffold} scaffold beads. Lower nucleolar_scaffold_occupancy."
+        )
+    # Uniform sampling over lattice sites. Because occupancy is kept moderate,
+    # this is robust and avoids the ordered shell/belt artefacts caused by
+    # fallback placement.
+    idx = rng.choice(len(free), size=n_scaffold, replace=False)
+    return [tuple(map(int, free[i])) for i in idx]
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +515,12 @@ def set_chromosomes(protocol, npz_path=None):
     else:
         nuc_center, nuc_axes, s_nuc, s_out, nuc_frac = _manual_nucleolus_lattice(protocol)
 
-    spb_idx = n_chrom
+    n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
+    if n_scaffold < 0:
+        raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
+    protocol.nucleolar_scaffold_count = int(n_scaffold)
+
+    spb_idx = n_chrom + n_scaffold
     n_total = spb_idx + 1
     positions = np.zeros((n_total, 3), dtype=float)
     occupied = set()
@@ -504,11 +539,12 @@ def set_chromosomes(protocol, npz_path=None):
     s_out.discard(spb_key)
 
     n_chrom_non_rdna = n_chrom - n_rdna_chain
+    n_inside = n_rdna_chain + n_scaffold
     margin = float(protocol.nucleolus_pack_margin)
-    if len(s_nuc) < margin * n_rdna_chain:
+    if len(s_nuc) < margin * n_inside:
         raise RuntimeError(
-            f"[build] nucleolus too crowded: |S_nuc|={len(s_nuc)}, rDNA={n_rdna_chain}, "
-            f"margin={margin}. Enlarge S_nuc via nucleolus_target_fraction."
+            f"[build] nucleolus too crowded: |S_nuc|={len(s_nuc)}, inside={n_inside}, "
+            f"margin={margin}. Lower nucleolar_scaffold_occupancy or enlarge S_nuc."
         )
     if len(s_out) < margin * n_chrom_non_rdna:
         raise RuntimeError(
@@ -684,8 +720,18 @@ def set_chromosomes(protocol, npz_path=None):
                 if attempt == chr_attempts_max - 1:
                     raise
 
+    # --- non-genomic nucleolar scaffold -----------------------------------
+    # Scaffold beads are intentionally placed AFTER the genomic chromosomes.
+    # They live in S_nuc whereas non-rDNA chromatin is forbidden from S_nuc, so
+    # delaying them greatly improves SAW robustness without changing the final
+    # nucleolar compartment.
+    scaffold_keys = _choose_scaffold_sites(s_nuc, occupied, n_scaffold, rng)
+    for k, key in enumerate(scaffold_keys):
+        positions[n_chrom + k] = np.array(key, dtype=float)
+        occupied.add(key)
+
     # Break lattice symmetry without creating wall hits.
-    n_mobile = n_chrom
+    n_mobile = n_chrom + n_scaffold
     jitter = float(protocol.init_jitter)
     if jitter > 0.0:
         positions[:n_mobile] += rng.normal(0.0, jitter, size=(n_mobile, 3))
@@ -696,9 +742,11 @@ def set_chromosomes(protocol, npz_path=None):
     positions[:n_mobile] = np.where(outside, positions[:n_mobile] * clip / radii, positions[:n_mobile])
 
     # --- particle arrays ---------------------------------------------------
+    scaffold_typeid = gn.BEAD_TYPES.index("nuc_scaffold")
     spb_typeid = gn.BEAD_TYPES.index("spb")
     ptypeid = np.concatenate([
         typeid,
+        np.full(n_scaffold, scaffold_typeid, dtype=np.int32),
         np.array([spb_typeid], dtype=np.int32),
     ]).astype(np.uint32)
     mass = np.ones(n_total) * float(protocol.lj_mass)
@@ -756,19 +804,20 @@ def set_chromosomes(protocol, npz_path=None):
 
     # --- diagnostics -------------------------------------------------------
     n_sites = len(s_nuc) + len(s_out)
+    scaffold_ids = np.arange(n_chrom, n_chrom + n_scaffold, dtype=np.int32)
     rdna_pos_arr = positions[rdna_ids]
     rdna_centroid = rdna_pos_arr.mean(axis=0)
     rdna_rg = float(np.sqrt(((rdna_pos_arr - rdna_centroid) ** 2).sum(axis=1).mean()))
     global_packing = n_mobile / n_sites
-    nuc_occupancy = n_rdna_chain / max(1, len(s_nuc))
+    nuc_occupancy = n_inside / max(1, len(s_nuc))
 
     info("build",
-         f"{n_total} particles ({n_chrom} chromatin + 1 spb) "
+         f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb) "
          f"| bin {bin_size} bp | R {R:.1f} sigma")
     info("build",
          f"nucleolus {100*nuc_frac:.1f}% "
          f"(axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
-         f"| rDNA occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
+         f"| occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
     info("build",
          f"{len(bonds_group)} bonds | {len(angles_group)} angles | lattice fill {global_packing:.2f}")
 
@@ -791,8 +840,10 @@ def set_chromosomes(protocol, npz_path=None):
             cen_ids=cen_ids,
             telo_ids=telo_ids,
             rdna_ids=rdna_ids,
+            scaffold_ids=scaffold_ids,
             spb_idx=np.int32(spb_idx),
             n_chrom=np.int32(n_chrom),
+            n_nucleolar_scaffold=np.int32(n_scaffold),
             bonds_group=bonds_group,
             bonds_typeid=bonds_typeid,
             bonds_types=np.array(bond_types),

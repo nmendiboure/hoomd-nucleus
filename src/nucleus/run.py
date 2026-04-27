@@ -109,7 +109,8 @@ def _make_custom_fields(ptc):
     fields = []
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
 
-    # rDNA confinement inside the calibrated nucleolar ellipsoid.
+    # Soft positional anchor on the rDNA + scaffold condensate.
+    # Cohesion comes from pair attractions; this field only prevents drift.
     if float(ptc.nucleolar_field_k) > 0.0:
         nuc_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES]
         fields.append(custom.NucleolarField(
@@ -117,17 +118,6 @@ def _make_custom_fields(ptc):
             center=ptc.nucleolus_center,
             axes=axes,
             target_typeids=nuc_typeids,
-        ))
-
-    # Non-rDNA chromatin (dna/cen/telo) is pushed out of the nucleolar ellipsoid
-    # by an analytic exclusion field.
-    if float(ptc.nucleolus_exclusion_k) > 0.0:
-        chrom_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES]
-        fields.append(custom.NucleolusExclusionField(
-            k=float(ptc.nucleolus_exclusion_k),
-            center=ptc.nucleolus_center,
-            axes=axes,
-            target_typeids=chrom_typeids,
         ))
 
     if float(ptc.telomere_peripheral_k) > 0.0:
@@ -491,7 +481,7 @@ def _run_production_for_replicate(
         loops=loops,
     )
 
-    update_every = min(10_000, max(1, int(ptc.n_run_steps)))
+    update_every = min(5000, max(1, int(ptc.n_run_steps)))
     sim.operations.updaters.append(hoomd.update.CustomUpdater(
         action=custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every),
         trigger=update_every,
@@ -538,10 +528,15 @@ def _log_protocol_summary(ptc, outdir: str):
         f"production per cell: {int(ptc.n_run_steps)} steps | dt={float(ptc.dt_langevin):g} | "
         f"reduced time={_production_clock_text(ptc)}",
     )
+    scaffold_str = (
+        str(ptc.nucleolar_scaffold_count)
+        if isinstance(ptc.nucleolar_scaffold_count, str)
+        else str(int(ptc.nucleolar_scaffold_count))
+    )
     info(
         "run",
-        f"nucleolus: rDNA_field_k={float(ptc.nucleolar_field_k):g} | "
-        f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
+        f"nucleolus: scaffold_count={scaffold_str} | "
+        f"anchor_k={float(ptc.nucleolar_field_k):g}",
     )
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 
