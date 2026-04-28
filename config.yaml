@@ -10,7 +10,7 @@ spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
 notice_level:          2
-device:                auto    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
+device:                cpu    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
 
 # ─── Nucleolus ─────────────────────────────────────────────── [tunable] ────
 nucleolus_auto_axes:        true
