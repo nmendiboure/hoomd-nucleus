@@ -29,44 +29,31 @@ _HOOMD_SEED_MAX = 65535
 # --- Force factories -------------------------------------------------------
 
 def _make_bond_forces(ptc, smc_k: float = 0.0):
-    """Create topology forces.
+    """Create topology forces. All bonds are harmonic; uncrossability is
+    handled by the WCA pair force, not by a divergent bond well.
 
-    Backbone bonds are FENE/WCA. Centromere-SPB and smc loops are harmonic.
-    smc bonds may already exist in the initial GSD. Their stiffness is set
-    explicitly here so FIRE can use k=0 in the core phase and k=target in the
-    full phase / production phase.
+    smc bonds may already be present in the initial GSD: their stiffness is
+    set explicitly so FIRE can use k=0 during the core phase and k=target
+    in the full phase / production phase.
     """
-    sigma = float(ptc.lj_sigma)
-
-    fene_bonds = hoomd.md.bond.FENEWCA()
-    fene_bonds.params["backbone"] = dict(
-        k=float(ptc.k_fene), r0=float(ptc.r0_fene),
-        epsilon=0.0, sigma=sigma, delta=0.0,
-    )
-    inactive_fene = dict(
-        k=0.0,
-        r0=10.0 * float(ptc.nucleus_radius),
-        epsilon=0.0,
-        sigma=sigma,
-        delta=0.0,
-    )
-    fene_bonds.params["cen_spb"] = inactive_fene
-    fene_bonds.params["smc"] = inactive_fene
-
     harmonic_bonds = hoomd.md.bond.Harmonic()
-    harmonic_bonds.params["backbone"] = dict(k=0.0, r0=1.0)
+    harmonic_bonds.params["backbone"] = dict(k=float(ptc.k_backbone), r0=float(ptc.r0_backbone))
     harmonic_bonds.params["cen_spb"] = dict(k=float(ptc.k_cen_spb), r0=float(ptc.r0_cen_spb))
     harmonic_bonds.params["smc"] = dict(k=float(smc_k), r0=_LOOPS_BOND_R0)
 
     harmonic_angles = hoomd.md.angle.Harmonic()
     harmonic_angles.params["backbone"] = dict(k=float(ptc.k_angle), t0=float(ptc.r0_angle))
 
-    return fene_bonds, harmonic_bonds, harmonic_angles
+    return harmonic_bonds, harmonic_angles
 
 
-def _make_pair_force(ptc, include_nucleolus_attraction: bool):
+def _make_pair_force(ptc, include_nucleolus_attraction: bool, epsilon_scale: float = 1.0):
+    """ForceShiftedLJ pair force. `epsilon_scale` softens the WCA repulsion
+    during the FIRE core phase so residual build-time overlaps relax without
+    punching particles through the wall (polychrom-style soft start).
+    """
     sigma = float(ptc.lj_sigma)
-    eps = float(ptc.lj_epsilon)
+    eps = float(ptc.lj_epsilon) * float(epsilon_scale)
     r_wca = float(ptc.lj_r_cut) if float(ptc.lj_r_cut) > 0.0 else 2 ** (1 / 6) * sigma
 
     nlist = hoomd.md.nlist.Cell(buffer=float(ptc.nlist_buffer), exclusions=[])
@@ -317,19 +304,18 @@ def _make_fire_forces(ptc, loops):
     present but mechanically inert. Full FIRE then activates smc bonds so
     the looped state is already relaxed before production starts.
     """
-    fene_core, harmonic_core, angles_core = _make_bond_forces(ptc, smc_k=0.0)
-    fene_full, harmonic_full, angles_full = _make_bond_forces(ptc, smc_k=_loop_k_for(ptc, loops))
+    harmonic_core, angles_core = _make_bond_forces(ptc, smc_k=0.0)
+    harmonic_full, angles_full = _make_bond_forces(ptc, smc_k=_loop_k_for(ptc, loops))
 
     core_forces = [
-        fene_core,
         harmonic_core,
         angles_core,
-        _make_pair_force(ptc, include_nucleolus_attraction=False),
+        _make_pair_force(ptc, include_nucleolus_attraction=False,
+                         epsilon_scale=float(ptc.fire_core_epsilon_scale)),
         _make_wall_force(ptc),
     ] + _make_custom_fields(ptc)
 
     full_forces = [
-        fene_full,
         harmonic_full,
         angles_full,
         _make_pair_force(ptc, include_nucleolus_attraction=True),
@@ -430,12 +416,11 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
     group_spb = hoomd.filter.Tags([int(spb_idx)])
     group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
 
-    fene_bonds, harmonic_bonds, harmonic_angles = _make_bond_forces(
+    harmonic_bonds, harmonic_angles = _make_bond_forces(
         ptc,
         smc_k=_loop_k_for(ptc, loops),
     )
     full_forces = [
-        fene_bonds,
         harmonic_bonds,
         harmonic_angles,
         _make_pair_force(ptc, include_nucleolus_attraction=True),

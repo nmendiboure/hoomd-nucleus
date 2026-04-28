@@ -4,8 +4,8 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              5000      # bp / bead
-nucleus_radius:        18.0      # sigma; ~1 µm for 50 nm beads
+bin_size:              4000      # bp / bead
+nucleus_radius:        20.0      # sigma; ~1 µm for 50 nm beads
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
@@ -20,7 +20,6 @@ nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
 nucleolus_a:                14.0   # used only if nucleolus_auto_axes=false
 nucleolus_b:                14.0
 nucleolus_c:                14.0
-nucleolus_pack_margin:      1.15
 
 # ─── Nucleolus representation ──────────────────────────────── [tunable] ────
 # 'scaffold' : non-genomic filler beads occupy the ellipsoid (GPU-native pair
@@ -33,22 +32,21 @@ nucleole_type:  field
 nucleolar_scaffold_count:      auto    # 'auto' or integer
 nucleolar_scaffold_occupancy:  0.28    # target |inside| / |S_nuc| if auto
 
-# ─── Initial SAW placement ────────────────────────── [rarely changed] ─────
-init_jitter:          0.04
-saw_bias_strength:    1.0
-saw_bridge_strength:  2.0
-saw_attempts:         96     # SAW retries per arm (lower = faster, may not converge)
-chr_attempts:         48     # full chromosome rebuilds per chromosome before failing
-rabl_anti_spb_bias:   1.0
-rabl_lateral_bias:    0.6
+# ─── Initial off-lattice placement ────────────────── [rarely changed] ─────
+# Brownian-bridge builder: each arm is grown between two pre-placed anchors
+# (centromere in the SPB shell, telomere on the inner periphery) with
+# Gaussian per-step noise. The build is overlap-tolerant; residual contacts
+# are relaxed by the harmonic backbone + WCA pair force during FIRE.
+min_separation:       0.85
+init_step_sigma:      0.5
 
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
-k_fene:       30.0
-r0_fene:       1.5
-k_cen_spb:    20.0
-r0_cen_spb:    3.0
-k_angle:       2.0
-r0_angle:    180.0
+k_backbone:    30.0
+r0_backbone:    1.0
+k_cen_spb:     20.0
+r0_cen_spb:     3.0
+k_angle:        2.0
+r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
 epsilon_nucleolus:             1.0
@@ -91,6 +89,11 @@ langevin_gamma:   1.0
 seconds_per_tau:  0.0
 
 # ─── FIRE calibration ──────────────────────────────────────── [tunable] ────
+# fire_core_epsilon_scale softens the WCA repulsion during the core phase
+# (polychrom-style soft start). Build-time overlaps relax gently before the
+# full pair force is restored in the full phase / production.
+
+fire_core_epsilon_scale: 0.05
 dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
@@ -98,7 +101,7 @@ fire_max_displacement: 0.05
 n_fire_core_blocks:    40
 n_fire_full_blocks:    40
 n_fire_steps:          1000
-fire_dump_period:      1000
+fire_dump_period:      200
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
@@ -109,7 +112,7 @@ nlist_buffer:          0.8
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
 n_run_steps:          100_000
-run_dump_period:        2_000
+run_dump_period:         1000
 production_replicates:     30
 production_overwrite:    true
 

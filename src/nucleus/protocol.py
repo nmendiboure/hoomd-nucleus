@@ -31,7 +31,6 @@ class Protocol:
         self.nucleolus_a = 14.0
         self.nucleolus_b = 14.0
         self.nucleolus_c = 14.0
-        self.nucleolus_pack_margin = 1.15
 
         # Nucleolus representation: "scaffold" uses non-genomic filler beads
         # (GPU-native pair forces). "field" uses the combined NuclearFields
@@ -42,18 +41,15 @@ class Protocol:
         self.nucleolar_scaffold_count = "auto"
         self.nucleolar_scaffold_occupancy = 0.28
 
-        # Initial configuration
-        self.init_jitter = 0.04
-        self.saw_bias_strength = 1.0
-        self.saw_bridge_strength = 2.0
-        self.saw_attempts = 96
-        self.chr_attempts = 48
-        self.rabl_anti_spb_bias = 1.0
-        self.rabl_lateral_bias = 0.6
+        # Initial configuration (off-lattice biased Brownian-bridge builder).
+        # The build is overlap-tolerant: residual contacts are relaxed by
+        # the harmonic backbone + WCA pair forces during FIRE.
+        self.min_separation = 0.85   # soft min distance between intermediate beads
+        self.init_step_sigma = 0.5   # Gaussian noise per bridge step (sigma units)
 
         # Bonds and angles
-        self.k_fene = 30.0
-        self.r0_fene = 1.5
+        self.k_backbone = 30.0
+        self.r0_backbone = 1.0
         self.k_cen_spb = 40.0
         self.r0_cen_spb = 1.0
         self.k_angle = 2.0
@@ -96,7 +92,10 @@ class Protocol:
         self.seconds_per_tau = 0.0
         self.langevin_gamma = 1.0
 
-        # FIRE calibration
+        # FIRE calibration. The core phase uses a softened WCA so
+        # build-time overlaps relax gently before the full pair force is
+        # switched on in the full phase.
+        self.fire_core_epsilon_scale = 0.05
         self.dt_fire = 0.0005
         self.force_fire = True
         self.fire_tol = 1.0e-2
@@ -236,18 +235,18 @@ class Protocol:
         if float(self.nucleolus_exclusion_k) < 0.0:
             raise ValueError("nucleolus_exclusion_k must be >= 0")
 
-        if float(self.nucleolus_pack_margin) < 1.0:
-            raise ValueError("nucleolus_pack_margin must be >= 1.0")
-        if float(self.init_jitter) < 0.0:
-            raise ValueError("init_jitter must be >= 0")
-        if int(self.saw_attempts) <= 0:
-            raise ValueError("saw_attempts must be >= 1")
-        if int(self.chr_attempts) <= 0:
-            raise ValueError("chr_attempts must be >= 1")
+        if not (0.0 < float(self.fire_core_epsilon_scale) <= 1.0):
+            raise ValueError("fire_core_epsilon_scale must be in (0, 1]")
+        if not (0.0 < float(self.min_separation) <= 1.0):
+            raise ValueError("min_separation must be in (0, 1]")
+        if float(self.init_step_sigma) <= 0.0:
+            raise ValueError("init_step_sigma must be > 0")
         if float(self.nlist_buffer) <= 0.0:
             raise ValueError("nlist_buffer must be > 0")
-        if float(self.r0_fene) <= 1.05:
-            raise ValueError("r0_fene must be > 1.05 sigma")
+        if float(self.k_backbone) <= 0.0:
+            raise ValueError("k_backbone must be > 0")
+        if float(self.r0_backbone) <= 0.0:
+            raise ValueError("r0_backbone must be > 0")
         if float(self.dt_fire) <= 0.0 or float(self.dt_langevin) <= 0.0:
             raise ValueError("dt_fire and dt_langevin must be > 0")
         if int(self.n_run_steps) < 0:

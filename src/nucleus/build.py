@@ -1,14 +1,16 @@
 """
-Yeast nucleus initial configuration builder.
+Yeast nucleus initial configuration builder (off-lattice).
 
-- One effective haploid genome at homogeneous resolution.
-- Rabl-like centromere clustering at a fixed SPB.
-- Clipped anti-SPB nucleolar ellipsoid (auto-calibrated volume fraction).
-- Chr XII rDNA beads placed inside the nucleolar compartment.
-- Non-genomic nucleolar scaffold beads fill the ellipsoid around the rDNA.
-  These beads are excluded from Hi-C by construction (n_chrom slicing) and
-  carry their own bead type so pair interactions are routed through standard
-  GPU-native HOOMD forces (no Custom CPU forces in the hot path).
+Continuous Brownian-bridge arm construction. Each chromosomal arm is grown
+between two pre-placed anchors (centromere in the SPB shell, telomere on a
+peripheral sphere); each Gaussian step combines a deterministic drift toward
+the remaining target with isotropic noise. Soft overlap avoidance is provided
+by a uniform spatial hash; residual contacts are relaxed by the harmonic
+backbone + WCA pair force during FIRE.
+
+Compared to the previous SAW-on-lattice builder this is overlap-tolerant,
+scales linearly with bead count and has no parity/Manhattan-distance
+constraints between bridge endpoints.
 """
 
 from __future__ import annotations
@@ -22,68 +24,84 @@ from tqdm import tqdm
 import nucleus.genome as gn
 from nucleus._log import info
 
-_DIRS = np.array(
-    [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
-    dtype=float,
-)
-_DIRS_INT = (
-    (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1),
-)
 
-# rDNA starts on the SPB-facing nucleolar surface, then preferentially walks
-# toward +X so the short genomic rDNA chain penetrates the anti-SPB nucleolus
-# instead of forming a small knot at the entry point.
-_SNAKE_DIRS = [
-    (1, 0, 0),
-    (0, 0, 1),
-    (0, 0, -1),
-    (0, 1, 0),
-    (0, -1, 0),
-    (-1, 0, 0),
-]
+# ---------------------------------------------------------------------------
+# Spatial hash: O(1) min-distance query against already-placed beads.
+# ---------------------------------------------------------------------------
+
+class _SpatialHash:
+    """Uniform-grid hash with cell size equal to the soft separation we
+    want to enforce. Each query reads at most 27 cells.
+    """
+
+    __slots__ = ("h", "_cells")
+
+    def __init__(self, cell_size: float):
+        self.h = float(cell_size)
+        self._cells: dict[tuple[int, int, int], list[tuple[float, float, float]]] = {}
+
+    def _key(self, p) -> tuple[int, int, int]:
+        h = self.h
+        return (
+            int(math.floor(float(p[0]) / h)),
+            int(math.floor(float(p[1]) / h)),
+            int(math.floor(float(p[2]) / h)),
+        )
+
+    def add(self, p) -> None:
+        self._cells.setdefault(self._key(p), []).append(
+            (float(p[0]), float(p[1]), float(p[2]))
+        )
+
+    def min_dist_sq(self, p) -> float:
+        kx, ky, kz = self._key(p)
+        cells = self._cells
+        best = math.inf
+        px, py, pz = float(p[0]), float(p[1]), float(p[2])
+        for ix in (kx - 1, kx, kx + 1):
+            for iy in (ky - 1, ky, ky + 1):
+                for iz in (kz - 1, kz, kz + 1):
+                    bucket = cells.get((ix, iy, iz))
+                    if not bucket:
+                        continue
+                    for qx, qy, qz in bucket:
+                        dx = px - qx
+                        dy = py - qy
+                        dz = pz - qz
+                        d2 = dx * dx + dy * dy + dz * dz
+                        if d2 < best:
+                            best = d2
+        return best
 
 
 # ---------------------------------------------------------------------------
-# Lattice / nucleolus helpers
+# Nucleolar geometry
 # ---------------------------------------------------------------------------
 
-def _q_value(p, center, axes):
-    return (
-        ((p[0] - center[0]) / axes[0]) ** 2
-        + ((p[1] - center[1]) / axes[1]) ** 2
-        + ((p[2] - center[2]) / axes[2]) ** 2
-    )
-
-
-def _enumerate_lattice_sites(R, center, axes):
-    """Return lattice sites inside the nucleus split into nucleolus / outside."""
-    R_clip = R - 1.0
+def _ellipsoid_volume_fraction(R, center, axes):
+    """Discrete clipped volume fraction of an ellipsoid inside the nucleus,
+    estimated on a 1 sigma cubic grid. Vectorised; only used for axis
+    calibration, not for placement.
+    """
+    R_clip = float(R) - 1.0
     Ri = int(np.ceil(R_clip))
-    Rsq = R_clip * R_clip
-    s_nuc = set()
-    s_out = set()
-    for x in range(-Ri, Ri + 1):
-        for y in range(-Ri, Ri + 1):
-            for z in range(-Ri, Ri + 1):
-                if x * x + y * y + z * z > Rsq:
-                    continue
-                key = (x, y, z)
-                if _q_value(key, center, axes) < 1.0:
-                    s_nuc.add(key)
-                else:
-                    s_out.add(key)
-    return s_nuc, s_out
-
-
-def _discrete_fraction(s_nuc, s_out):
-    denom = len(s_nuc) + len(s_out)
-    if denom == 0:
+    grid = np.arange(-Ri, Ri + 1, dtype=float)
+    X, Y, Z = np.meshgrid(grid, grid, grid, indexing="ij")
+    in_sphere = (X * X + Y * Y + Z * Z) <= R_clip * R_clip
+    n_total = int(in_sphere.sum())
+    if n_total == 0:
         raise RuntimeError("[build] empty nuclear lattice; increase nucleus_radius")
-    return len(s_nuc) / denom
+    inv = 1.0 / np.asarray(axes, dtype=float)
+    cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
+    DX = (X - cx) * inv[0]
+    DY = (Y - cy) * inv[1]
+    DZ = (Z - cz) * inv[2]
+    in_ell = (DX * DX + DY * DY + DZ * DZ) < 1.0
+    return int((in_sphere & in_ell).sum()) / n_total
 
 
-def _auto_nucleolus_lattice(protocol):
-    """Binary-search ellipsoid scale to match a discrete target volume fraction."""
+def _auto_nucleolus_axes(protocol):
+    """Binary-search the axis scale that matches nucleolus_target_fraction."""
     R = float(protocol.nucleus_radius)
     center = np.array([protocol.nucleolus_center_fraction * R, 0.0, 0.0], dtype=float)
     ratio = np.asarray(protocol.nucleolus_axis_ratio, dtype=float)
@@ -92,391 +110,321 @@ def _auto_nucleolus_lattice(protocol):
 
     lo = 0.5
     hi = max(1.0, 0.75 * R)
-
-    # Expand upper bound until the clipped ellipsoid reaches the target.
     for _ in range(12):
-        axes = tuple(hi * ratio)
-        s_nuc, s_out = _enumerate_lattice_sites(R, center, axes)
-        if _discrete_fraction(s_nuc, s_out) >= target:
+        if _ellipsoid_volume_fraction(R, center, hi * ratio) >= target:
             break
         hi *= 1.35
     else:
         raise RuntimeError(
-            f"[build] cannot reach nucleolus_target_fraction={target:.3f} with "
-            f"center_fraction={protocol.nucleolus_center_fraction}. Move the "
-            "nucleolus inward or lower the target fraction."
+            f"[build] cannot reach nucleolus_target_fraction={target:.3f} "
+            f"with center_fraction={protocol.nucleolus_center_fraction}. Move "
+            "the nucleolus inward or lower the target fraction."
         )
 
-    best = None
     for _ in range(32):
         mid = 0.5 * (lo + hi)
-        axes = tuple(mid * ratio)
-        s_nuc, s_out = _enumerate_lattice_sites(R, center, axes)
-        frac = _discrete_fraction(s_nuc, s_out)
-        best = (abs(frac - target), axes, s_nuc, s_out, frac)
-        if frac < target:
+        if _ellipsoid_volume_fraction(R, center, mid * ratio) < target:
             lo = mid
         else:
             hi = mid
 
-    # Re-evaluate at the final upper/lower midpoint for numerical consistency.
-    mid = 0.5 * (lo + hi)
-    axes = tuple(mid * ratio)
-    s_nuc, s_out = _enumerate_lattice_sites(R, center, axes)
-    frac = _discrete_fraction(s_nuc, s_out)
-    if best is None or abs(frac - target) <= best[0]:
-        return center, axes, s_nuc, s_out, frac
-    _, axes, s_nuc, s_out, frac = best
-    return center, axes, s_nuc, s_out, frac
+    axes = tuple(0.5 * (lo + hi) * ratio)
+    frac = _ellipsoid_volume_fraction(R, center, axes)
+    return center, axes, frac
 
 
-def _manual_nucleolus_lattice(protocol):
-    R = float(protocol.nucleus_radius)
-    center = np.array([protocol.nucleolus_center_fraction * R, 0.0, 0.0], dtype=float)
-    axes = (float(protocol.nucleolus_a), float(protocol.nucleolus_b), float(protocol.nucleolus_c))
-    s_nuc, s_out = _enumerate_lattice_sites(R, center, axes)
-    return center, axes, s_nuc, s_out, _discrete_fraction(s_nuc, s_out)
+def _ellipsoid_q(p, center, inv_axes) -> float:
+    """Return the ellipsoid quadric q = sum_i ((p - c)_i / a_i)^2."""
+    dx = (p[0] - center[0]) * inv_axes[0]
+    dy = (p[1] - center[1]) * inv_axes[1]
+    dz = (p[2] - center[2]) * inv_axes[2]
+    return dx * dx + dy * dy + dz * dz
 
 
-def _select_snake_start(s_nuc):
-    if not s_nuc:
-        raise RuntimeError("[build] nucleolar lattice set S_nuc is empty")
-    return min(s_nuc, key=lambda k: (k[0], abs(k[1]) + abs(k[2]), k[1], k[2]))
+def _place_rdna_endpoints(nuc_center, nuc_axes, spb_pos, R_clip,
+                           surface_margin=0.05, bridge_offset=1.0):
+    """Place rDNA chain endpoints just inside the (ellipsoid ∩ nucleus)
+    intersection, plus a bridge anchor one sigma outside the ellipsoid on
+    the SPB side. Endpoints are parameterised along unit-vector rays from
+    the nucleolus centre so we can clip to whichever surface comes first.
+    """
+    c = np.asarray(nuc_center, dtype=float)
+    a = np.asarray(nuc_axes, dtype=float)
+    spb = np.asarray(spb_pos, dtype=float)
+    R_clip_sq = R_clip * R_clip
+
+    def s_ellipsoid(u):
+        return 1.0 / np.linalg.norm(u / a)
+
+    def s_nucleus(u):
+        # Solve |c + s*u|^2 = R_clip^2  ->  s^2 + 2(c.u)s + (c.c - R^2) = 0
+        B = 2.0 * float(c @ u)
+        C = float(c @ c) - R_clip_sq
+        disc = B * B - 4.0 * C
+        if disc < 0.0:
+            return math.inf
+        sq = math.sqrt(disc)
+        cands = [s for s in ((-B - sq) * 0.5, (-B + sq) * 0.5) if s > 0.0]
+        return min(cands) if cands else math.inf
+
+    u_in = (spb - c) / np.linalg.norm(spb - c)   # SPB-facing direction
+    u_out = -u_in                                 # anti-SPB direction
+    s_in_max = min(s_ellipsoid(u_in), s_nucleus(u_in))
+    s_out_max = min(s_ellipsoid(u_out), s_nucleus(u_out))
+
+    rdna_first = c + (1.0 - surface_margin) * s_in_max * u_in
+    rdna_last = c + (1.0 - surface_margin) * s_out_max * u_out
+    # Bridge anchor: one sigma past the ellipsoid in the SPB direction, but
+    # never past the nucleus wall.
+    s_bridge = min(s_ellipsoid(u_in) + bridge_offset,
+                   (1.0 - surface_margin) * s_nucleus(u_in))
+    bridge_endpoint = c + s_bridge * u_in
+    return rdna_first, rdna_last, bridge_endpoint
 
 
-def _fill_nucleolus_snake(start_key, n_beads, s_nuc, occupied):
-    """Deterministic, backtracking snake-like SAW inside S_nuc."""
-    if start_key not in s_nuc:
-        raise RuntimeError(f"[build] nucleolus snake start {start_key} not in S_nuc")
-    if start_key in occupied:
-        raise RuntimeError(f"[build] nucleolus snake start {start_key} already occupied")
+# ---------------------------------------------------------------------------
+# Telomere / centromere placement
+# ---------------------------------------------------------------------------
 
-    chain = [start_key]
-    dir_state = [0]
-    occupied.add(start_key)
-    safety = max(10000, n_beads * 250)
-    iters = 0
+def _random_rotation(rng) -> np.ndarray:
+    q = rng.normal(size=4)
+    q /= np.linalg.norm(q)
+    w, x, y, z = q
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w),     2 * (x * z + y * w)],
+        [2 * (x * y + z * w),     1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w),     2 * (y * z + x * w),     1 - 2 * (x * x + y * y)],
+    ])
 
-    while len(chain) < n_beads:
-        iters += 1
-        if iters > safety:
-            raise RuntimeError(
-                f"[build] nucleolar snake exceeded {safety} iterations "
-                f"({len(chain)}/{n_beads} placed). Enlarge or round the nucleolus."
-            )
 
-        cur = chain[-1]
-        start_idx = dir_state[-1]
-        placed = False
-        for try_idx in range(start_idx, len(_SNAKE_DIRS)):
-            dx, dy, dz = _SNAKE_DIRS[try_idx]
-            nxt = (cur[0] + dx, cur[1] + dy, cur[2] + dz)
-            if nxt in s_nuc and nxt not in occupied:
-                chain.append(nxt)
-                occupied.add(nxt)
-                dir_state[-1] = try_idx + 1
-                dir_state.append(0)
-                placed = True
-                break
-        if placed:
+def _fibonacci_sphere(n_points: int, radius: float, rng) -> np.ndarray:
+    """Quasi-uniform points on a sphere via the golden-angle spiral, then a
+    random SO(3) rotation so different runs get different layouts.
+    """
+    phi_g = (1.0 + math.sqrt(5.0)) / 2.0
+    i = np.arange(n_points, dtype=float)
+    z = 1.0 - 2.0 * (i + 0.5) / n_points
+    r_xy = np.sqrt(np.maximum(0.0, 1.0 - z * z))
+    theta = 2.0 * math.pi * i / phi_g
+    pts = np.stack([r_xy * np.cos(theta), r_xy * np.sin(theta), z], axis=1) * radius
+    return pts @ _random_rotation(rng).T
+
+
+def _sample_in_shell(center, r_min, r_max, R_clip, hash_, min_sep, rng,
+                      forbidden_ellipsoid=None, n_tries=400):
+    """Uniform sample in the spherical shell around `center`, rejecting
+    sphere-wall hits, ellipsoid penetration and overlaps below `min_sep`.
+    """
+    R_clip_sq = R_clip * R_clip
+    min_sep_sq = min_sep * min_sep
+    r_min3 = r_min ** 3
+    r_span = r_max ** 3 - r_min ** 3
+    for _ in range(n_tries):
+        u = rng.normal(size=3)
+        u /= np.linalg.norm(u) + 1e-12
+        r = (r_min3 + r_span * float(rng.uniform())) ** (1.0 / 3.0)
+        p = center + r * u
+        if p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > R_clip_sq:
             continue
-
-        if len(chain) == 1:
-            raise RuntimeError("[build] nucleolar snake stuck at first bead")
-        removed = chain.pop()
-        occupied.discard(removed)
-        dir_state.pop()
-
-    return chain
+        if forbidden_ellipsoid is not None:
+            if _ellipsoid_q(p, forbidden_ellipsoid["center"],
+                            forbidden_ellipsoid["inv_axes"]) < 1.0:
+                continue
+        if hash_.min_dist_sq(p) < min_sep_sq:
+            continue
+        return p
+    raise RuntimeError(
+        "[build] cannot sample a free centromere site near the SPB. "
+        "Increase rabl_cen_shell or lower nucleolus_target_fraction."
+    )
 
 
 # ---------------------------------------------------------------------------
-# Scaffold helpers
+# Brownian bridge between two pre-placed anchors
 # ---------------------------------------------------------------------------
 
-def _resolve_scaffold_count(protocol, n_rdna_chain, n_s_nuc):
+def _bridged_walk(start, end, n_steps, R_clip, hash_, min_sep, sigma_step, rng,
+                   inside_ellipsoid=None, outside_ellipsoid=None,
+                   n_tries=24, register=True):
+    """Brownian bridge from `start` to `end` in `n_steps` Gaussian steps.
+
+    Each candidate step is drift + Gaussian noise:
+      drift = (end - cur) / remaining
+    so the expected end of the walk is exactly `end` and the per-step
+    variance is sigma_step^2.
+
+    Sphere-wall hits are projected back inside the nucleus (instead of
+    being rejected) so the candidate pool is never empty in dense regions.
+    Ellipsoid constraints stay strict. Among the surviving candidates the
+    one with the largest neighbour separation is taken; if every candidate
+    overlaps below min_sep, the least-overlapping is accepted.
+
+    Returns (n_steps + 1) positions; pts[0] == start, pts[-1] == end.
+    Intermediate beads are added to `hash_` when register=True; endpoints
+    are assumed to be already registered by the caller.
+    """
+    pts = np.empty((n_steps + 1, 3), dtype=float)
+    pts[0] = np.asarray(start, dtype=float)
+    pts[n_steps] = np.asarray(end, dtype=float)
+    if n_steps < 2:
+        return pts
+
+    end_arr = pts[n_steps]
+    cur = pts[0].copy()
+    R_clip_sq = R_clip * R_clip
+    min_sep_sq = min_sep * min_sep
+
+    inside_c = inside_ellipsoid["center"] if inside_ellipsoid is not None else None
+    inside_inv = inside_ellipsoid["inv_axes"] if inside_ellipsoid is not None else None
+    outside_c = outside_ellipsoid["center"] if outside_ellipsoid is not None else None
+    outside_inv = outside_ellipsoid["inv_axes"] if outside_ellipsoid is not None else None
+
+    # Pre-draw all noise: one np.random.normal call is much cheaper than
+    # n_steps * n_tries scalar draws.
+    noise = rng.normal(0.0, sigma_step, size=(n_steps, n_tries, 3))
+
+    for i in range(1, n_steps):
+        remaining = n_steps - i + 1
+        drift = (end_arr - cur) / remaining
+
+        best = None
+        best_sep_sq = -math.inf
+        for t in range(n_tries):
+            cand = cur + drift + noise[i - 1, t]
+            # Project back inside the nucleus if needed.
+            c2 = cand[0] * cand[0] + cand[1] * cand[1] + cand[2] * cand[2]
+            if c2 > R_clip_sq:
+                cand = cand * (R_clip / math.sqrt(c2))
+            # Ellipsoid constraints stay strict (no clean projection back).
+            if inside_c is not None and _ellipsoid_q(cand, inside_c, inside_inv) >= 1.0:
+                continue
+            if outside_c is not None and _ellipsoid_q(cand, outside_c, outside_inv) < 1.0:
+                continue
+            sep_sq = hash_.min_dist_sq(cand)
+            if sep_sq >= min_sep_sq:
+                best = cand
+                best_sep_sq = sep_sq
+                break
+            if sep_sq > best_sep_sq:
+                best_sep_sq = sep_sq
+                best = cand
+
+        if best is None:
+            # All candidates hit the ellipsoid constraint. Resort to a
+            # drift + fresh-noise step, clamped to 1.5 sigma so a runaway
+            # iteration cannot create a multi-sigma bond, then projected
+            # back inside the nucleus.
+            step = drift + rng.normal(0.0, sigma_step, size=3)
+            s2 = step[0] * step[0] + step[1] * step[1] + step[2] * step[2]
+            if s2 > 2.25:
+                step = step * (1.5 / math.sqrt(s2))
+            cand = cur + step
+            c2 = cand[0] * cand[0] + cand[1] * cand[1] + cand[2] * cand[2]
+            if c2 > R_clip_sq:
+                cand = cand * (R_clip / math.sqrt(c2))
+            best = cand
+
+        pts[i] = best
+        if register:
+            hash_.add(best)
+        cur = best
+
+    return pts
+
+
+# ---------------------------------------------------------------------------
+# Pair-overlap relaxation
+# ---------------------------------------------------------------------------
+
+def _relax_overlaps(positions, mobile_lo, mobile_hi, R_clip, target_sep,
+                     n_iter=10, push_factor=0.5):
+    """Iteratively push apart pairs of mobile beads below `target_sep`.
+
+    A few cheap O(N log N) sweeps with cKDTree.query_pairs eliminate the
+    sub-0.5 sigma contacts that the Brownian-bridge phase can leave behind,
+    which is what makes the WCA pair force explode on the first FIRE step.
+    Endpoint beads (centromeres, telomeres, rDNA anchors) drift a fraction
+    of sigma at most -- their geometric constraints stay satisfied within
+    the build tolerance.
+    """
+    from scipy.spatial import cKDTree
+
+    target_sq = target_sep * target_sep
+    R2 = R_clip * R_clip
+    sl = slice(mobile_lo, mobile_hi)
+    for _ in range(int(n_iter)):
+        sub = positions[sl]
+        tree = cKDTree(sub)
+        pairs = tree.query_pairs(r=target_sep, output_type="ndarray")
+        if len(pairs) == 0:
+            return
+        # Sequential push so concurrent overlaps stay consistent. The pair
+        # count is typically small after the first iteration; the Python
+        # loop is not a bottleneck.
+        for i_local, j_local in pairs:
+            pi = sub[i_local]; pj = sub[j_local]
+            dx = pi[0] - pj[0]; dy = pi[1] - pj[1]; dz = pi[2] - pj[2]
+            d2 = dx * dx + dy * dy + dz * dz
+            if d2 >= target_sq or d2 < 1e-18:
+                continue
+            d = math.sqrt(d2)
+            shift = push_factor * (target_sep - d) / d
+            sx = dx * shift; sy = dy * shift; sz = dz * shift
+            sub[i_local, 0] += sx; sub[i_local, 1] += sy; sub[i_local, 2] += sz
+            sub[j_local, 0] -= sx; sub[j_local, 1] -= sy; sub[j_local, 2] -= sz
+            # Project back into the nucleus.
+            ri2 = sub[i_local, 0] ** 2 + sub[i_local, 1] ** 2 + sub[i_local, 2] ** 2
+            if ri2 > R2:
+                f = R_clip / math.sqrt(ri2)
+                sub[i_local, 0] *= f; sub[i_local, 1] *= f; sub[i_local, 2] *= f
+            rj2 = sub[j_local, 0] ** 2 + sub[j_local, 1] ** 2 + sub[j_local, 2] ** 2
+            if rj2 > R2:
+                f = R_clip / math.sqrt(rj2)
+                sub[j_local, 0] *= f; sub[j_local, 1] *= f; sub[j_local, 2] *= f
+        positions[sl] = sub
+
+
+# ---------------------------------------------------------------------------
+# Scaffold beads (nucleole_type='scaffold' only)
+# ---------------------------------------------------------------------------
+
+def _resolve_scaffold_count(protocol, n_rdna_chain, nuc_axes, R):
     raw = protocol.nucleolar_scaffold_count
     if isinstance(raw, str) and raw.lower() == "auto":
-        target_particles = int(round(float(protocol.nucleolar_scaffold_occupancy) * n_s_nuc))
+        # Approximate the number of unit-sigma "sites" inside the ellipsoid
+        # by its volume; scale by the requested occupancy.
+        vol = (4.0 / 3.0) * math.pi * float(nuc_axes[0]) * float(nuc_axes[1]) * float(nuc_axes[2])
+        target_particles = int(round(float(protocol.nucleolar_scaffold_occupancy) * vol))
         return max(0, target_particles - int(n_rdna_chain))
     return int(raw)
 
 
-def _choose_scaffold_sites(s_nuc, occupied, n_scaffold, rng):
-    if n_scaffold <= 0:
-        return []
-    free = np.array(sorted(s_nuc - occupied), dtype=int)
-    if len(free) < n_scaffold:
-        raise RuntimeError(
-            f"[build] only {len(free)} free nucleolar sites remain for "
-            f"{n_scaffold} scaffold beads. Lower nucleolar_scaffold_occupancy."
-        )
-    # Uniform sampling over lattice sites. Because occupancy is kept moderate,
-    # this is robust and avoids the ordered shell/belt artefacts caused by
-    # fallback placement.
-    idx = rng.choice(len(free), size=n_scaffold, replace=False)
-    return [tuple(map(int, free[i])) for i in idx]
-
-
-# ---------------------------------------------------------------------------
-# SAW helpers
-# ---------------------------------------------------------------------------
-
-def _free_neighbor_count(key, occupied, forbidden=None):
-    kx, ky, kz = key
-    if forbidden is None:
-        n = 0
-        if (kx + 1, ky, kz) not in occupied: n += 1
-        if (kx - 1, ky, kz) not in occupied: n += 1
-        if (kx, ky + 1, kz) not in occupied: n += 1
-        if (kx, ky - 1, kz) not in occupied: n += 1
-        if (kx, ky, kz + 1) not in occupied: n += 1
-        if (kx, ky, kz - 1) not in occupied: n += 1
-        return n
-    n = 0
-    for nk in (
-        (kx + 1, ky, kz), (kx - 1, ky, kz),
-        (kx, ky + 1, kz), (kx, ky - 1, kz),
-        (kx, ky, kz + 1), (kx, ky, kz - 1),
-    ):
-        if nk not in occupied and nk not in forbidden:
-            n += 1
-    return n
-
-
-def _sample_in_ball(center, radius, occupied, R, rng, n_tries=1000, min_free_neighbors=0, forbidden=None):
-    forbidden = forbidden or set()
-
-    for _ in range(n_tries):
-        d = rng.normal(size=3)
-        norm = np.linalg.norm(d)
-        if norm <= 1e-12:
-            continue
-        d /= norm
-        r = radius * float(rng.uniform()) ** (1 / 3)
-        p = np.round(center + r * d).astype(float)
-        if np.linalg.norm(p) > R - 1.0:
-            continue
-        key = tuple(p.astype(int))
-        if key in occupied or key in forbidden:
-            continue
-        if min_free_neighbors > 0 and _free_neighbor_count(key, occupied, forbidden) < min_free_neighbors:
-            continue
-        return p, key
-
-    ri = int(np.ceil(radius * 1.8)) + 1
-    t = np.round(center).astype(int)
-    candidates = []
-    for dx in range(-ri, ri + 1):
-        for dy in range(-ri, ri + 1):
-            for dz in range(-ri, ri + 1):
-                p = (t + np.array([dx, dy, dz])).astype(float)
-                if np.linalg.norm(p - center) > radius * 1.8:
-                    continue
-                if np.linalg.norm(p) > R - 1.0:
-                    continue
-                key = tuple(p.astype(int))
-                if key in occupied or key in forbidden:
-                    continue
-                if min_free_neighbors > 0 and _free_neighbor_count(key, occupied, forbidden) < min_free_neighbors:
-                    continue
-                candidates.append((np.linalg.norm(p - center), p, key))
-    if candidates:
-        candidates.sort(key=lambda x: x[0])
-        _, p, key = candidates[int(rng.integers(min(8, len(candidates))))]
-        return p, key
-
-    raise RuntimeError(
-        "[build] cannot sample a free centromere site near the SPB. "
-        "Increase rabl_cen_shell or reduce nucleolus_target_fraction."
-    )
-
-
-def _grow_arm(start, n_steps, occupied, R, bias, strength, rng, max_backtrack=2500, forbidden=None, target=None):
-    """Biased SAW. Returns (positions, added_keys) on success, None on failure.
-
-    On failure all keys added during the attempt have been discarded from
-    ``occupied`` already; on success ``added_keys`` lists the keys this call
-    deposited (in order, excluding ``start`` which the caller owns).
-    """
-    if n_steps == 0:
-        return [start.copy()], []
-
-    if bias is None:
-        bias_unit = None
-    else:
-        nrm = math.sqrt(float(bias[0]) ** 2 + float(bias[1]) ** 2 + float(bias[2]) ** 2)
-        bias_unit = (
-            (float(bias[0]) / nrm, float(bias[1]) / nrm, float(bias[2]) / nrm)
-            if nrm > 1e-9 else None
-        )
-
-    pos = [start.copy()]
-    start_key = (int(start[0]), int(start[1]), int(start[2]))
-    keys = [start_key]
-    cur_x, cur_y, cur_z = float(start[0]), float(start[1]), float(start[2])
-    step = 1
-    bt = 0
-    total = 0
-    max_total = max(200, n_steps) * 80
-    R_clip_sq = (R - 1.0) * (R - 1.0)
-    strength_f = float(strength)
-
-    if target is not None:
-        tx = int(round(float(target[0])))
-        ty = int(round(float(target[1])))
-        tz = int(round(float(target[2])))
-        target_int = (tx, ty, tz)
-        man0 = abs(tx - start_key[0]) + abs(ty - start_key[1]) + abs(tz - start_key[2])
-        if man0 > n_steps or ((n_steps - man0) % 2) != 0:
-            return None
-    else:
-        target_int = None
-
-    # Direction order is shuffled per step. Drawing 6 ints once per step is
-    # ~10x cheaper than rebuilding a numpy view of _DIRS.
-    rng_random = rng.random
-    rng_integers = rng.integers
-    perm_buf = [0, 1, 2, 3, 4, 5]
-
-    while step <= n_steps:
-        total += 1
-        if total > max_total:
-            for k in keys[1:]:
-                occupied.discard(k)
-            return None
-
-        if target is not None:
-            vx = float(target[0]) - cur_x
-            vy = float(target[1]) - cur_y
-            vz = float(target[2]) - cur_z
-            nrm = math.sqrt(vx * vx + vy * vy + vz * vz)
-            if nrm > 1e-9:
-                bias_unit = (vx / nrm, vy / nrm, vz / nrm)
-
-        remaining_after = n_steps - step
-        is_last = step == n_steps
-
-        # Fisher-Yates on a 6-element list (in place).
-        for i in range(5, 0, -1):
-            j = int(rng_integers(0, i + 1))
-            perm_buf[i], perm_buf[j] = perm_buf[j], perm_buf[i]
-
-        valid_keys = []
-        valid_w = []
-        total_w = 0.0
-        b0 = b1 = b2 = 0.0
-        if bias_unit is not None:
-            b0, b1, b2 = bias_unit
-
-        for di in perm_buf:
-            dx, dy, dz = _DIRS_INT[di]
-            nx_i = int(cur_x) + dx
-            ny_i = int(cur_y) + dy
-            nz_i = int(cur_z) + dz
-            key = (nx_i, ny_i, nz_i)
-            if key in occupied:
+def _sample_inside_ellipsoid(n_points, center, axes, R_clip, hash_, min_sep,
+                              rng, n_tries=2000):
+    """Uniform sampling inside the ellipsoid with overlap rejection."""
+    a = np.asarray(axes, dtype=float)
+    R_clip_sq = R_clip * R_clip
+    min_sep_sq = min_sep * min_sep
+    out = np.empty((n_points, 3), dtype=float)
+    for k in range(n_points):
+        for _ in range(n_tries):
+            u = rng.normal(size=3)
+            u /= np.linalg.norm(u) + 1e-12
+            r = float(rng.uniform()) ** (1.0 / 3.0)
+            p = center + r * (a * u)
+            if p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > R_clip_sq:
                 continue
-            if forbidden is not None and key in forbidden:
+            if hash_.min_dist_sq(p) < min_sep_sq:
                 continue
-            if nx_i * nx_i + ny_i * ny_i + nz_i * nz_i > R_clip_sq:
-                continue
-
-            if target_int is not None:
-                man = (
-                    abs(target_int[0] - nx_i)
-                    + abs(target_int[1] - ny_i)
-                    + abs(target_int[2] - nz_i)
-                )
-                if is_last:
-                    if man != 0:
-                        continue
-                else:
-                    if man == 0 or man > remaining_after:
-                        continue
-                    if ((remaining_after - man) & 1) != 0:
-                        continue
-
-            if bias_unit is None:
-                w = 1.0
-            else:
-                w = math.exp(strength_f * (dx * b0 + dy * b1 + dz * b2))
-            # Inline _free_neighbor_count is ~3x faster than the function call.
-            openness = 1
-            if forbidden is None:
-                if (nx_i + 1, ny_i, nz_i) not in occupied: openness += 1
-                if (nx_i - 1, ny_i, nz_i) not in occupied: openness += 1
-                if (nx_i, ny_i + 1, nz_i) not in occupied: openness += 1
-                if (nx_i, ny_i - 1, nz_i) not in occupied: openness += 1
-                if (nx_i, ny_i, nz_i + 1) not in occupied: openness += 1
-                if (nx_i, ny_i, nz_i - 1) not in occupied: openness += 1
-            else:
-                for nk in (
-                    (nx_i + 1, ny_i, nz_i), (nx_i - 1, ny_i, nz_i),
-                    (nx_i, ny_i + 1, nz_i), (nx_i, ny_i - 1, nz_i),
-                    (nx_i, ny_i, nz_i + 1), (nx_i, ny_i, nz_i - 1),
-                ):
-                    if nk not in occupied and nk not in forbidden:
-                        openness += 1
-
-            wtot = w * openness
-            valid_keys.append(key)
-            valid_w.append(wtot)
-            total_w += wtot
-
-        if not valid_keys:
-            if bt >= max_backtrack or len(pos) <= 1:
-                for k in keys[1:]:
-                    occupied.discard(k)
-                return None
-            rm = keys.pop()
-            occupied.discard(rm)
-            pos.pop()
-            cur_x, cur_y, cur_z = float(pos[-1][0]), float(pos[-1][1]), float(pos[-1][2])
-            step -= 1
-            bt += 1
-            continue
-
-        # Weighted choice via prefix-sum walk (fast for size <= 6).
-        r = rng_random() * total_w
-        acc = 0.0
-        choice = len(valid_keys) - 1
-        for i in range(len(valid_keys)):
-            acc += valid_w[i]
-            if acc >= r:
-                choice = i
-                break
-        key = valid_keys[choice]
-        nx_i, ny_i, nz_i = key
-        nxt = np.array([float(nx_i), float(ny_i), float(nz_i)])
-        pos.append(nxt)
-        keys.append(key)
-        occupied.add(key)
-        cur_x, cur_y, cur_z = float(nx_i), float(ny_i), float(nz_i)
-        step += 1
-        bt = 0
-
-    return pos, keys[1:]
-
-
-def _grow_arm_safe(start, n_steps, occupied, R, bias, strength, rng, n_attempts=96, label="arm", forbidden=None, target=None):
-    """Run _grow_arm until success or exhaustion.
-
-    Returns ``(positions, added_keys, attempts_used)``. No defensive snapshot
-    of ``occupied`` is taken: ``_grow_arm`` already cleans up its own keys on
-    failure, so failed attempts leave ``occupied`` exactly as it was on entry.
-    """
-    for k in range(int(n_attempts)):
-        result = _grow_arm(start, n_steps, occupied, R, bias, strength, rng, forbidden=forbidden, target=target)
-        if result is not None:
-            pos, added = result
-            return pos, added, k + 1
-    raise RuntimeError(
-        f"[build] biased SAW failed for '{label}' (n={n_steps}). "
-        "The lattice is too crowded or the target is unreachable. Try a larger "
-        "nucleus_radius, lower nucleolus_target_fraction, or larger "
-        "rabl_cen_shell."
-    )
+            out[k] = p
+            hash_.add(p)
+            break
+        else:
+            raise RuntimeError(
+                f"[build] cannot place scaffold bead {k}/{n_points}. "
+                "Lower nucleolar_scaffold_occupancy or enlarge the ellipsoid."
+            )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -507,18 +455,23 @@ def set_chromosomes(protocol, npz_path=None):
     rdna_last_local = int(rdna_local_indices[-1])
     n_rdna_chain = len(rdna_local_indices)
 
+    # Nucleolar geometry: continuous ellipsoid; the lattice estimate is only
+    # used to calibrate axes against the requested volume fraction.
     if bool(protocol.nucleolus_auto_axes):
-        nuc_center, nuc_axes, s_nuc, s_out, nuc_frac = _auto_nucleolus_lattice(protocol)
-        # Store calibrated axes on the protocol object so run.py uses the same field.
+        nuc_center, nuc_axes, nuc_frac = _auto_nucleolus_axes(protocol)
         protocol.nucleolus_a, protocol.nucleolus_b, protocol.nucleolus_c = map(float, nuc_axes)
         protocol.nucleolus_center = nuc_center.copy()
     else:
-        nuc_center, nuc_axes, s_nuc, s_out, nuc_frac = _manual_nucleolus_lattice(protocol)
+        nuc_center = np.array([protocol.nucleolus_center_fraction * R, 0.0, 0.0], dtype=float)
+        nuc_axes = (float(protocol.nucleolus_a), float(protocol.nucleolus_b), float(protocol.nucleolus_c))
+        nuc_frac = _ellipsoid_volume_fraction(R, nuc_center, nuc_axes)
+    inv_axes = 1.0 / np.asarray(nuc_axes, dtype=float)
+    ellipsoid = {"center": nuc_center, "inv_axes": inv_axes}
 
     if str(getattr(protocol, "nucleole_type", "scaffold")).lower() == "field":
         n_scaffold = 0
     else:
-        n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, len(s_nuc))
+        n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, nuc_axes, R)
         if n_scaffold < 0:
             raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
     protocol.nucleolar_scaffold_count = int(n_scaffold)
@@ -526,225 +479,166 @@ def set_chromosomes(protocol, npz_path=None):
     spb_idx = n_chrom + n_scaffold
     n_total = spb_idx + 1
     positions = np.zeros((n_total, 3), dtype=float)
-    occupied = set()
 
-    spb_raw = np.array([-float(protocol.spb_wall_fraction) * R, 0.0, 0.0])
-    spb_lat = np.round(spb_raw).astype(float)
-    if np.linalg.norm(spb_lat) >= R:
-        spb_lat = spb_raw * (R - 0.5) / np.linalg.norm(spb_raw)
-    spb_key = tuple(spb_lat.astype(int))
-    positions[spb_idx] = spb_lat
-    occupied.add(spb_key)
-    if spb_key in s_nuc:
+    min_sep = float(protocol.min_separation)
+    sigma_step = float(protocol.init_step_sigma)
+    R_clip = R - 1.0
+    hash_ = _SpatialHash(cell_size=min_sep)
+
+    # --- SPB ---------------------------------------------------------------
+    spb_pos = np.array([-float(protocol.spb_wall_fraction) * R, 0.0, 0.0], dtype=float)
+    if np.linalg.norm(spb_pos) >= R:
+        spb_pos = spb_pos * (R - 0.5) / np.linalg.norm(spb_pos)
+    if _ellipsoid_q(spb_pos, nuc_center, inv_axes) < 1.0:
         raise RuntimeError(
-            "[build] SPB lies inside S_nuc. Move nucleolus further anti-SPB or shrink it."
+            "[build] SPB lies inside the nucleolar ellipsoid. Move the "
+            "nucleolus further anti-SPB or shrink it."
         )
-    s_out.discard(spb_key)
+    positions[spb_idx] = spb_pos
+    hash_.add(spb_pos)
 
-    n_chrom_non_rdna = n_chrom - n_rdna_chain
-    n_inside = n_rdna_chain + n_scaffold
-    margin = float(protocol.nucleolus_pack_margin)
-    if len(s_nuc) < margin * n_inside:
-        raise RuntimeError(
-            f"[build] nucleolus too crowded: |S_nuc|={len(s_nuc)}, inside={n_inside}, "
-            f"margin={margin}. Lower nucleolar_scaffold_occupancy or enlarge S_nuc."
+    # --- rDNA endpoints + bridge anchor inside / outside the nucleolus ----
+    rdna_first_pos, rdna_last_pos, bridge_endpoint_pos = _place_rdna_endpoints(
+        nuc_center, nuc_axes, spb_pos, R_clip,
+    )
+
+    # --- Telomeres on the inner periphery ---------------------------------
+    # The chr XII right telomere is special: in this genome model the rDNA
+    # extends to the end of the chromosome, so n_tail is just one bond.
+    # We override its peripheral slot with a point near rdna_last so the
+    # final backbone bond stays around 1 sigma instead of crossing the
+    # nucleus.
+    R_telo = float(protocol.telomere_target_radius_fraction) * R
+    telo_points = _fibonacci_sphere(2 * gn.N_CHR, R_telo, rng)
+    rng.shuffle(telo_points)
+    chr12_right_slot = 2 * c12 + 1
+    rdna_last_dir = rdna_last_pos / max(np.linalg.norm(rdna_last_pos), 1e-12)
+    telo_points[chr12_right_slot] = rdna_last_dir * R_telo
+    for k, gid in enumerate(telo_ids):
+        positions[int(gid)] = telo_points[k]
+        hash_.add(telo_points[k])
+    positions[s_c12 + rdna_first_local] = rdna_first_pos
+    hash_.add(rdna_first_pos)
+    if n_rdna_chain >= 2:
+        positions[s_c12 + rdna_last_local] = rdna_last_pos
+        hash_.add(rdna_last_pos)
+
+    # --- rDNA chain inside the ellipsoid ----------------------------------
+    if n_rdna_chain >= 3:
+        rdna_walk = _bridged_walk(
+            start=rdna_first_pos, end=rdna_last_pos,
+            n_steps=n_rdna_chain - 1,
+            R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
+            rng=rng, inside_ellipsoid=ellipsoid,
         )
-    if len(s_out) < margin * n_chrom_non_rdna:
-        raise RuntimeError(
-            f"[build] outside region too crowded: |S_out|={len(s_out)}, non-rDNA="
-            f"{n_chrom_non_rdna}, margin={margin}. Lower nucleolus_target_fraction "
-            "or increase nucleus_radius."
-        )
+        for k in range(1, n_rdna_chain - 1):
+            positions[s_c12 + rdna_first_local + k] = rdna_walk[k]
 
-    # --- rDNA chain: pre-place chr XII rDNA inside the nucleolus -----------
-    snake_start = _select_snake_start(s_nuc)
-    snake_chain = _fill_nucleolus_snake(snake_start, n_rdna_chain, s_nuc, occupied)
-    for k, key in enumerate(snake_chain):
-        positions[s_c12 + rdna_first_local + k] = np.array(key, dtype=float)
-    rdna_first_pos = positions[s_c12 + rdna_first_local].copy()
-    rdna_last_pos = positions[s_c12 + rdna_last_local].copy()
-
-    # Reserve the bridge endpoint on the SPB side of rDNA start.
-    candidates = []
-    for d in _DIRS:
-        p = rdna_first_pos + d
-        key = tuple(p.astype(int))
-        if key in occupied or key in s_nuc or np.linalg.norm(p) > R - 1.0:
-            continue
-        candidates.append((float(p[0]), key))
-    if not candidates:
-        raise RuntimeError(
-            "[build] no free S_out neighbour next to the rDNA start. "
-            "Move the nucleolus slightly inward or reduce target fraction."
-        )
-    candidates.sort(key=lambda x: x[0])
-    bridge_endpoint_key = candidates[0][1]
-    bridge_endpoint = np.array(bridge_endpoint_key, dtype=float)
-    occupied.add(bridge_endpoint_key)
-
-    # --- chromosomes -------------------------------------------------------
+    # --- Chromosome arms (bridged Brownian walks) -------------------------
     chr_order = sorted(range(gn.N_CHR), key=lambda c: -l_poly[c])
-    anti_spb = np.array([float(protocol.rabl_anti_spb_bias), 0.0, 0.0])
-    anti_spb /= max(np.linalg.norm(anti_spb), 1.0e-12)
-    saw_attempts = int(protocol.saw_attempts)
-    chr_attempts_max = int(protocol.chr_attempts)
-    attempt_stats = []  # (chr_index, attempts_used, total_saw_attempts)
+    cen_shell_min = 0.5
+    cen_shell_max = float(protocol.rabl_cen_shell)
 
     for c in chr_order:
         n = int(l_poly[c])
         s = int(starts[c])
         cen_g = int(cen_ids[c])
-        cen_loc = int(cen_g - s)
-        n_left = cen_loc
-        is_xii = c == c12
+        cen_loc = cen_g - s
+        is_xii = (c == c12)
+        telo_left_pos = positions[int(telo_ids[2 * c])]
+        telo_right_pos = positions[int(telo_ids[2 * c + 1])]
 
-        for attempt in range(chr_attempts_max):
-            added_keys = []  # everything we deposit during this attempt
-            saw_used = 0     # cumulative SAW retries across all arms
-            try:
-                cen_pos, cen_key = _sample_in_ball(
-                    spb_lat,
-                    float(protocol.rabl_cen_shell),
-                    occupied,
-                    R,
-                    rng,
-                    min_free_neighbors=2,
-                    forbidden=s_nuc,
+        cen_pos = _sample_in_shell(
+            center=spb_pos, r_min=cen_shell_min, r_max=cen_shell_max,
+            R_clip=R_clip, hash_=hash_, min_sep=min_sep, rng=rng,
+            forbidden_ellipsoid=ellipsoid,
+        )
+        positions[cen_g] = cen_pos
+        hash_.add(cen_pos)
+
+        # Left arm: cen -> telo_left (excludes the nucleolus).
+        if cen_loc > 0:
+            left = _bridged_walk(
+                start=cen_pos, end=telo_left_pos, n_steps=cen_loc,
+                R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
+                rng=rng, outside_ellipsoid=ellipsoid,
+            )
+            for k in range(1, cen_loc):
+                positions[s + cen_loc - k] = left[k]
+
+        if is_xii:
+            # Bridge: cen -> bridge_endpoint (just outside the nucleolus,
+            # adjacent to rdna_first via a single backbone bond).
+            n_bridge = rdna_first_local - cen_loc - 1
+            if n_bridge < 1:
+                raise RuntimeError(
+                    f"[build] chr XII cannot bridge cen local {cen_loc} to "
+                    f"rDNA local {rdna_first_local}; n_bridge={n_bridge}."
                 )
-                occupied.add(cen_key)
-                added_keys.append(cen_key)
-                positions[cen_g] = cen_pos
+            bridge_idx = s + rdna_first_local - 1
+            positions[bridge_idx] = bridge_endpoint_pos
+            hash_.add(bridge_endpoint_pos)
+            if n_bridge >= 2:
+                bridge = _bridged_walk(
+                    start=cen_pos, end=bridge_endpoint_pos, n_steps=n_bridge,
+                    R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
+                    rng=rng, outside_ellipsoid=ellipsoid,
+                )
+                for k in range(1, n_bridge):
+                    positions[s + cen_loc + k] = bridge[k]
 
-                theta = float(rng.uniform(0, 2 * np.pi))
-                perp = np.array([0.0, np.cos(theta), np.sin(theta)])
-                lat = float(protocol.rabl_lateral_bias)
-                bias_left = anti_spb + lat * perp
-                bias_left /= np.linalg.norm(bias_left)
-                bias_right = anti_spb - lat * perp
-                bias_right /= np.linalg.norm(bias_right)
+            # Tail: rdna_last -> telo_right (no ellipsoid constraint:
+            # the walk starts inside the nucleolus and exits naturally).
+            n_tail = n - 1 - rdna_last_local
+            if n_tail >= 1:
+                tail = _bridged_walk(
+                    start=rdna_last_pos, end=telo_right_pos, n_steps=n_tail,
+                    R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
+                    rng=rng,
+                )
+                for k in range(1, n_tail):
+                    positions[s + rdna_last_local + k] = tail[k]
+        else:
+            # Right arm: cen -> telo_right (excludes the nucleolus).
+            n_right = n - 1 - cen_loc
+            if n_right > 0:
+                right = _bridged_walk(
+                    start=cen_pos, end=telo_right_pos, n_steps=n_right,
+                    R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
+                    rng=rng, outside_ellipsoid=ellipsoid,
+                )
+                for k in range(1, n_right):
+                    positions[s + cen_loc + k] = right[k]
 
-                if n_left > 0:
-                    arm, arm_keys, used = _grow_arm_safe(
-                        cen_pos,
-                        n_left,
-                        occupied,
-                        R,
-                        bias=bias_left,
-                        strength=float(protocol.saw_bias_strength),
-                        rng=rng,
-                        n_attempts=saw_attempts,
-                        label=f"chr{c + 1}_left",
-                        forbidden=s_nuc,
-                    )
-                    added_keys.extend(arm_keys)
-                    saw_used += used
-                    for k in range(1, n_left + 1):
-                        positions[s + cen_loc - k] = arm[k]
+    # --- Overlap relaxation (cheap pre-FIRE pass) -------------------------
+    # The Brownian-bridge phase is overlap-tolerant by construction; this
+    # sweep lifts any sub-target_sep contacts so the WCA pair force does
+    # not see catastrophic overlaps on its first step.
+    _relax_overlaps(
+        positions, mobile_lo=0, mobile_hi=n_chrom,
+        R_clip=R_clip, target_sep=0.85, n_iter=20,
+    )
 
-                if is_xii:
-                    n_bridge = rdna_first_local - cen_loc - 1
-                    if n_bridge < 1:
-                        raise RuntimeError(
-                            f"[build] chr XII cannot bridge cen local {cen_loc} "
-                            f"to rDNA local {rdna_first_local}; n_bridge={n_bridge}."
-                        )
-                    # Free the reserved bridge endpoint so the SAW can land on it.
-                    # On bridge failure we restore it before propagating; on
-                    # bridge success the SAW itself re-adds the endpoint key.
-                    occupied.discard(bridge_endpoint_key)
-                    try:
-                        arm, arm_keys, used = _grow_arm_safe(
-                            cen_pos,
-                            n_bridge,
-                            occupied,
-                            R,
-                            bias=bridge_endpoint - cen_pos,
-                            strength=float(protocol.saw_bridge_strength),
-                            rng=rng,
-                            n_attempts=saw_attempts,
-                            label="chr12_bridge",
-                            forbidden=s_nuc,
-                            target=bridge_endpoint,
-                        )
-                    except RuntimeError:
-                        occupied.add(bridge_endpoint_key)
-                        raise
-                    added_keys.extend(arm_keys)
-                    saw_used += used
-                    for k in range(1, n_bridge + 1):
-                        positions[s + cen_loc + k] = arm[k]
+    # --- Non-genomic nucleolar scaffold (deferred so it does not crowd  ---
+    # --- the rDNA chain or compete with bridges for surface space)     ---
+    if n_scaffold > 0:
+        scaffold_pts = _sample_inside_ellipsoid(
+            n_scaffold, nuc_center, nuc_axes, R_clip, hash_, min_sep, rng,
+        )
+        positions[n_chrom:n_chrom + n_scaffold] = scaffold_pts
 
-                    n_tail = n - 1 - rdna_last_local
-                    if n_tail > 0:
-                        arm, arm_keys, used = _grow_arm_safe(
-                            rdna_last_pos,
-                            n_tail,
-                            occupied,
-                            R,
-                            bias=anti_spb,
-                            strength=float(protocol.saw_bias_strength),
-                            rng=rng,
-                            n_attempts=saw_attempts,
-                            label="chr12_tail",
-                            forbidden=None,
-                        )
-                        added_keys.extend(arm_keys)
-                        saw_used += used
-                        for k in range(1, n_tail + 1):
-                            positions[s + rdna_last_local + k] = arm[k]
-                else:
-                    n_right = n - 1 - cen_loc
-                    if n_right > 0:
-                        arm, arm_keys, used = _grow_arm_safe(
-                            cen_pos,
-                            n_right,
-                            occupied,
-                            R,
-                            bias=bias_right,
-                            strength=float(protocol.saw_bias_strength),
-                            rng=rng,
-                            n_attempts=saw_attempts,
-                            label=f"chr{c + 1}_right",
-                            forbidden=s_nuc,
-                        )
-                        added_keys.extend(arm_keys)
-                        saw_used += used
-                        for k in range(1, n_right + 1):
-                            positions[s + cen_loc + k] = arm[k]
-                attempt_stats.append((c, attempt + 1, saw_used))
-                break
-            except RuntimeError:
-                for k in added_keys:
-                    occupied.discard(k)
-                # bridge_endpoint_key was reserved before the chromosome loop
-                # and must survive every chr-12 retry.
-                if is_xii:
-                    occupied.add(bridge_endpoint_key)
-                if attempt == chr_attempts_max - 1:
-                    raise
-
-    # --- non-genomic nucleolar scaffold -----------------------------------
-    # Scaffold beads are intentionally placed AFTER the genomic chromosomes.
-    # They live in S_nuc whereas non-rDNA chromatin is forbidden from S_nuc, so
-    # delaying them greatly improves SAW robustness without changing the final
-    # nucleolar compartment.
-    scaffold_keys = _choose_scaffold_sites(s_nuc, occupied, n_scaffold, rng)
-    for k, key in enumerate(scaffold_keys):
-        positions[n_chrom + k] = np.array(key, dtype=float)
-        occupied.add(key)
-
-    # Break lattice symmetry without creating wall hits.
+    # Final clip to the nucleus interior (defensive: walks already keep
+    # positions inside R - 1, but the small WCA buffer matters at production).
     n_mobile = n_chrom + n_scaffold
-    jitter = float(protocol.init_jitter)
-    if jitter > 0.0:
-        positions[:n_mobile] += rng.normal(0.0, jitter, size=(n_mobile, 3))
-
-    clip = R - 1.2
     radii = np.linalg.norm(positions[:n_mobile], axis=1, keepdims=True)
-    outside = radii > clip
-    positions[:n_mobile] = np.where(outside, positions[:n_mobile] * clip / radii, positions[:n_mobile])
+    clip = R - 1.2
+    too_far = radii > clip
+    if np.any(too_far):
+        positions[:n_mobile] = np.where(
+            too_far, positions[:n_mobile] * clip / np.maximum(radii, 1e-12), positions[:n_mobile]
+        )
 
-    # --- particle arrays ---------------------------------------------------
+    # --- Particle arrays ---------------------------------------------------
     scaffold_typeid = gn.BEAD_TYPES.index("nuc_scaffold")
     spb_typeid = gn.BEAD_TYPES.index("spb")
     ptypeid = np.concatenate([
@@ -755,10 +649,7 @@ def set_chromosomes(protocol, npz_path=None):
     mass = np.ones(n_total) * float(protocol.lj_mass)
     mass[spb_idx] = 1.0e4 * float(protocol.lj_mass)
 
-    # --- topology ----------------------------------------------------------
-    # "smc" is pre-registered with zero instances so production runs can
-    # append loop bonds via state snapshots without altering the bond type
-    # registry mid-simulation.
+    # --- Topology ---------------------------------------------------------
     bond_types = ["backbone", "cen_spb", "smc"]
     backbone_bonds = []
     for c in range(gn.N_CHR):
@@ -766,7 +657,9 @@ def set_chromosomes(protocol, npz_path=None):
         for i in range(int(l_poly[c]) - 1):
             backbone_bonds.append([s + i, s + i + 1])
     backbone_bonds = np.array(backbone_bonds, dtype=np.int32)
-    cen_spb_bonds = np.array([[int(cen_ids[c]), spb_idx] for c in range(gn.N_CHR)], dtype=np.int32)
+    cen_spb_bonds = np.array(
+        [[int(cen_ids[c]), spb_idx] for c in range(gn.N_CHR)], dtype=np.int32,
+    )
     bonds_group = np.vstack([backbone_bonds, cen_spb_bonds])
     bonds_typeid = np.concatenate([
         np.zeros(len(backbone_bonds), dtype=np.uint32),
@@ -782,7 +675,7 @@ def set_chromosomes(protocol, npz_path=None):
     angles_group = np.array(angles_group, dtype=np.int32)
     angles_typeid = np.zeros(len(angles_group), dtype=np.uint32)
 
-    # --- GSD frame ---------------------------------------------------------
+    # --- GSD frame --------------------------------------------------------
     box = 4.0 * R
     frame = gsd.hoomd.Frame()
     frame.configuration.box = [box, box, box, 0, 0, 0]
@@ -805,33 +698,25 @@ def set_chromosomes(protocol, npz_path=None):
     frame.pairs.typeid = []
     frame.pairs.group = []
 
-    # --- diagnostics -------------------------------------------------------
-    n_sites = len(s_nuc) + len(s_out)
+    # --- Diagnostics ------------------------------------------------------
     scaffold_ids = np.arange(n_chrom, n_chrom + n_scaffold, dtype=np.int32)
     rdna_pos_arr = positions[rdna_ids]
     rdna_centroid = rdna_pos_arr.mean(axis=0)
     rdna_rg = float(np.sqrt(((rdna_pos_arr - rdna_centroid) ** 2).sum(axis=1).mean()))
-    global_packing = n_mobile / n_sites
-    nuc_occupancy = n_inside / max(1, len(s_nuc))
+    bond_vec = positions[bonds_group[:, 1]] - positions[bonds_group[:, 0]]
+    bond_lens = np.linalg.norm(bond_vec, axis=1)
 
     info("build",
          f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb) "
          f"| bin {bin_size} bp | R {R:.1f} sigma")
     info("build",
-         f"nucleolus {100*nuc_frac:.1f}% "
+         f"nucleolus {100 * nuc_frac:.1f}% "
          f"(axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
-         f"| occupancy {nuc_occupancy:.2f} | rDNA Rg {rdna_rg:.1f}")
+         f"| rDNA Rg {rdna_rg:.1f}")
     info("build",
-         f"{len(bonds_group)} bonds | {len(angles_group)} angles | lattice fill {global_packing:.2f}")
-
-    if attempt_stats:
-        chr_max = max(a for _, a, _ in attempt_stats)
-        chr_total = sum(a for _, a, _ in attempt_stats)
-        saw_total = sum(s for _, _, s in attempt_stats)
-        saw_max = max(s for _, _, s in attempt_stats)
-        info("build",
-             f"placement: {chr_total} chr-attempts (max {chr_max}/{chr_attempts_max}) | "
-             f"{saw_total} SAW-attempts (max {saw_max}/{saw_attempts} per chrom)")
+         f"{len(bonds_group)} bonds | {len(angles_group)} angles "
+         f"| init bond mean {bond_lens.mean():.2f} sigma "
+         f"(max {bond_lens.max():.2f})")
 
     if npz_path:
         np.savez(
@@ -855,9 +740,7 @@ def set_chromosomes(protocol, npz_path=None):
             angles_types=np.array(angle_types),
             nucleolus_center=nuc_center,
             nucleolus_axes=np.array(nuc_axes, dtype=float),
-            nucleolus_fraction_discrete=np.float64(nuc_frac),
-            n_S_nuc=np.int32(len(s_nuc)),
-            n_S_out=np.int32(len(s_out)),
+            nucleolus_volume_fraction=np.float64(nuc_frac),
         )
 
     return frame, cen_ids, telo_ids, rdna_ids, spb_idx, l_poly
