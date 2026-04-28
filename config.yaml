@@ -4,8 +4,8 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              4000      # bp / bead
-nucleus_radius:        20.0      # sigma; ~1 µm for 50 nm beads
+bin_size:              5000      # bp / bead
+nucleus_radius:        18.0      # sigma; ~1 µm for 50 nm beads
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
@@ -24,8 +24,8 @@ nucleolus_c:                14.0
 # ─── Nucleolus representation ──────────────────────────────── [tunable] ────
 # 'scaffold' : non-genomic filler beads occupy the ellipsoid (GPU-native pair
 #              forces; chromatin exclusion via WCA cores).
-# 'field'    : two analytic Custom CPU forces (NucleolarField anchor +
-#              NucleolusExclusionField pushing chromatin out). No filler beads.
+# 'field'    : analytic NuclearFields Custom CPU force (rDNA anchor inside
+#              the ellipsoid + chromatin exclusion outside). No filler beads.
 nucleole_type:  field
 
 # Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
@@ -56,9 +56,12 @@ r_cut_chromatin_nucleolus:     1.6
 nucleolar_field_k:             20   # rDNA(+scaffold) anchor in the ellipsoid
 nucleolus_exclusion_k:         20   # used only in nucleole_type=field mode
 
-# ─── Telomere peripheral tendency ──────────────────────────── [tunable] ────
-telomere_peripheral_k:              0.25
+# ─── Telomere manifold confinement ─────────────────────────── [tunable] ────
+# Telomeres are integrated on a hoomd.md.manifold.Sphere of radius
+# telomere_target_radius_fraction * nucleus_radius, using rattle.NVE during
+# FIRE and rattle.Langevin during production. No Python-side custom force.
 telomere_target_radius_fraction:    0.88
+rattle_tolerance:                   1.0e-5
 
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
@@ -92,7 +95,6 @@ seconds_per_tau:  0.0
 # fire_core_epsilon_scale softens the WCA repulsion during the core phase
 # (polychrom-style soft start). Build-time overlaps relax gently before the
 # full pair force is restored in the full phase / production.
-
 fire_core_epsilon_scale: 0.05
 dt_fire:               0.0005
 force_fire:            true
@@ -101,7 +103,7 @@ fire_max_displacement: 0.05
 n_fire_core_blocks:    40
 n_fire_full_blocks:    40
 n_fire_steps:          1000
-fire_dump_period:      200
+fire_dump_period:      1000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
@@ -112,7 +114,7 @@ nlist_buffer:          0.8
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
 n_run_steps:          100_000
-run_dump_period:         1000
+run_dump_period:        2_000
 production_replicates:     30
 production_overwrite:    true
 

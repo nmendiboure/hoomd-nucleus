@@ -73,9 +73,11 @@ class Protocol:
         # cores of the scaffold beads instead).
         self.nucleolus_exclusion_k = 5.0
 
-        # Telomere peripheral tendency
-        self.telomere_peripheral_k = 0.25
+        # Telomere confinement: telomeres are integrated on a rattle manifold
+        # at telomere_target_radius_fraction * nucleus_radius (no soft field).
         self.telomere_target_radius_fraction = 0.88
+        # Numerical tolerance for the rattle constraint solver.
+        self.rattle_tolerance = 1.0e-5
 
         # Static smc loops (10 user knobs, biological constraints hard-coded)
         self.loops_enable = False
@@ -237,6 +239,10 @@ class Protocol:
 
         if not (0.0 < float(self.fire_core_epsilon_scale) <= 1.0):
             raise ValueError("fire_core_epsilon_scale must be in (0, 1]")
+        if float(self.rattle_tolerance) <= 0.0:
+            raise ValueError("rattle_tolerance must be > 0")
+        if not (0.0 < float(self.telomere_target_radius_fraction) < 1.0):
+            raise ValueError("telomere_target_radius_fraction must be in (0, 1)")
         if not (0.0 < float(self.min_separation) <= 1.0):
             raise ValueError("min_separation must be in (0, 1]")
         if float(self.init_step_sigma) <= 0.0:

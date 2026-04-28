@@ -92,7 +92,11 @@ def _make_wall_force(ptc):
 
 
 def _make_custom_fields(ptc):
-    """Return the combined nuclear-confinement Custom force, or [] if all off."""
+    """Return the combined nucleolar-geometry Custom force, or [] if off.
+
+    Telomere confinement is no longer a soft Custom force: telomeres run on
+    a hoomd.md.manifold.Sphere via rattle integrators (see _telomere_manifold).
+    """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
     mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
 
@@ -100,9 +104,8 @@ def _make_custom_fields(ptc):
     # In scaffold mode, WCA cores of the scaffold beads handle chromatin
     # exclusion from the nucleolar ellipsoid; no Custom force needed.
     exclusion_k = float(ptc.nucleolus_exclusion_k) if mode == "field" else 0.0
-    telomere_k = float(ptc.telomere_peripheral_k)
 
-    if nucleolar_k <= 0.0 and exclusion_k <= 0.0 and telomere_k <= 0.0:
+    if nucleolar_k <= 0.0 and exclusion_k <= 0.0:
         return []
 
     return [custom.NuclearFields(
@@ -112,10 +115,13 @@ def _make_custom_fields(ptc):
         nucleolar_typeids=[gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES],
         exclusion_k=exclusion_k,
         exclusion_typeids=[gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES],
-        telomere_k=telomere_k,
-        telomere_target_radius=float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius),
-        telomere_typeids=[gn.BEAD_TYPES.index("telo")],
     )]
+
+
+def _telomere_manifold(ptc):
+    """Inner peripheral sphere on which telomeres are rattle-constrained."""
+    R_telo = float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius)
+    return hoomd.md.manifold.Sphere(r=R_telo, P=(0.0, 0.0, 0.0))
 
 
 def _set_langevin_gamma(langevin, particle_types, gamma):
@@ -334,6 +340,7 @@ def _run_fire_for_replicate(
     calib_traj_path: str,
     n_particles: int,
     spb_idx: int,
+    telo_ids,
     fire_seed: int,
     loops,
     do_fire: bool,
@@ -360,6 +367,7 @@ def _run_fire_for_replicate(
     simulation.operations.computes.append(thermo)
 
     core_forces, full_forces = _make_fire_forces(ptc, loops)
+    manifold = _telomere_manifold(ptc)
 
     def make_fire_writer(mode: str):
         return hoomd.write.GSD(
@@ -382,6 +390,8 @@ def _run_fire_for_replicate(
         thermo=thermo,
         forces=core_forces,
         spb_idx=spb_idx,
+        telo_ids=telo_ids,
+        manifold=manifold,
         n_blocks=int(ptc.n_fire_core_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} core",
@@ -395,6 +405,8 @@ def _run_fire_for_replicate(
         thermo=thermo,
         forces=full_forces,
         spb_idx=spb_idx,
+        telo_ids=telo_ids,
+        manifold=manifold,
         n_blocks=int(ptc.n_fire_full_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} full",
@@ -408,13 +420,16 @@ def _run_fire_for_replicate(
 
 # --- Production ------------------------------------------------------------
 
-def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int, production_seed: int, loops):
+def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
+                                  telo_ids, production_seed: int, loops):
     simulation = hoomd.Simulation(device=device, seed=int(production_seed))
     simulation.create_state_from_gsd(calib_traj_path)
 
     group_all = hoomd.filter.All()
-    group_spb = hoomd.filter.Tags([int(spb_idx)])
-    group_mobile = hoomd.filter.SetDifference(f=group_all, g=group_spb)
+    telo_tags = [int(t) for t in telo_ids]
+    group_telo = hoomd.filter.Tags(telo_tags)
+    group_pinned = hoomd.filter.Tags([int(spb_idx)] + telo_tags)
+    group_bulk = hoomd.filter.SetDifference(f=group_all, g=group_pinned)
 
     harmonic_bonds, harmonic_angles = _make_bond_forces(
         ptc,
@@ -427,14 +442,24 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
         _make_wall_force(ptc),
     ] + _make_custom_fields(ptc)
 
-    langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
-    _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
+    # Bulk chromatin: standard Langevin. Telomeres: rattle.Langevin on the
+    # peripheral sphere manifold (GPU-native, exact constraint).
+    langevin_bulk = hoomd.md.methods.Langevin(filter=group_bulk, kT=float(ptc.lj_kt))
+    _set_langevin_gamma(langevin_bulk, gn.BEAD_TYPES, float(ptc.langevin_gamma))
+    langevin_telo = hoomd.md.methods.rattle.Langevin(
+        filter=group_telo,
+        kT=float(ptc.lj_kt),
+        manifold_constraint=_telomere_manifold(ptc),
+        tolerance=float(ptc.rattle_tolerance),
+    )
+    _set_langevin_gamma(langevin_telo, gn.BEAD_TYPES, float(ptc.langevin_gamma))
 
     simulation.operations.integrator = hoomd.md.Integrator(
         dt=float(ptc.dt_langevin),
-        methods=[langevin],
+        methods=[langevin_bulk, langevin_telo],
         forces=full_forces,
     )
+    group_mobile = hoomd.filter.SetDifference(f=group_all, g=hoomd.filter.Tags([int(spb_idx)]))
     simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
     return simulation, group_all
 
@@ -447,6 +472,7 @@ def _run_production_for_replicate(
     calib_traj_path: str,
     traj_path: str,
     spb_idx: int,
+    telo_ids,
     production_seed: int,
     loops,
 ):
@@ -466,6 +492,7 @@ def _run_production_for_replicate(
         ptc=ptc,
         calib_traj_path=calib_traj_path,
         spb_idx=spb_idx,
+        telo_ids=telo_ids,
         production_seed=production_seed,
         loops=loops,
     )
@@ -548,7 +575,7 @@ def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_me
 
     info("build", f"{label} start | seed={seeds['build']}")
     t0 = time.time()
-    frame, _, _, _, spb_idx, l_poly = build.set_chromosomes(protocol=ptc, npz_path=rep_metadata_path)
+    frame, _, telo_ids, _, spb_idx, l_poly = build.set_chromosomes(protocol=ptc, npz_path=rep_metadata_path)
     build_elapsed = time.time() - t0
     if rep_metadata_path:
         info("build", f"{label} done in {_fmt_seconds(build_elapsed)} -> {os.path.basename(rep_metadata_path)}")
@@ -575,7 +602,7 @@ def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_me
     else:
         info("loops", f"{label} disabled")
 
-    return ptc, frame, spb_idx, l_poly, loops, stats, build_elapsed
+    return ptc, frame, spb_idx, telo_ids, l_poly, loops, stats, build_elapsed
 
 
 def _write_nucleolus_mesh_if_needed(ptc, outdir: str):
@@ -640,7 +667,7 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         f"loops_seed={seeds['loops']:x} | fire_seed={seeds['fire']} | prod_seed={seeds['production']}",
     )
 
-    ptc, frame, spb_idx, l_poly, loops, stats, build_elapsed = _build_replicate_frame(
+    ptc, frame, spb_idx, telo_ids, l_poly, loops, stats, build_elapsed = _build_replicate_frame(
         ptc_base=ptc_base,
         rep_idx=rep_idx,
         seeds=seeds,
@@ -668,6 +695,7 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         calib_traj_path=calib_path,
         n_particles=int(frame.particles.N),
         spb_idx=int(spb_idx),
+        telo_ids=telo_ids,
         fire_seed=int(seeds["fire"]),
         loops=loops,
         do_fire=do_fire,
@@ -683,6 +711,7 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
             calib_traj_path=calib_path,
             traj_path=traj_path,
             spb_idx=int(spb_idx),
+            telo_ids=telo_ids,
             production_seed=int(seeds["production"]),
             loops=loops,
         )
