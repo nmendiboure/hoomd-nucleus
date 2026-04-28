@@ -9,6 +9,8 @@ from typing import Any
 import numpy as np
 import yaml
 
+from nucleus._log import warn
+
 
 class Protocol:
     """YAML-backed configuration for the yeast nucleus model."""
@@ -356,6 +358,15 @@ class Protocol:
         if int(self.hic_plot_dpi) <= 0:
             raise ValueError("hic_plot_dpi must be > 0")
 
+        if bool(self.loops_enable):
+            # Cohesin loops in S. cerevisiae have a median size of ~10 kb,
+            # so a bin coarser than 4 kb cannot resolve them. Disable them
+            # rather than letting the user generate uninterpretable output.
+            if int(self.bin_size) > 4000:
+                warn("loops",
+                     f"bin_size = {int(self.bin_size)} bp > 4000: cohesin "
+                     f"loops (median ~10 kb) are sub-resolution; disabling.")
+                self.loops_enable = False
         if bool(self.loops_enable):
             if float(self.loops_mean_spacing_kb) <= 0.0:
                 raise ValueError("loops_mean_spacing_kb must be > 0")
