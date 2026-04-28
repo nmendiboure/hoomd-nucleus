@@ -76,7 +76,6 @@ class NuclearFields(hoomd.md.force.Custom):
         telomere_k=0.0,
         telomere_target_radius=0.0,
         telomere_typeids=(),
-        period=1,
     ):
         super().__init__(aniso=False)
 
@@ -102,30 +101,13 @@ class NuclearFields(hoomd.md.force.Custom):
         if self.telomere_k > 0.0 and self.telomere_target_radius <= 0.0:
             raise ValueError("telomere_target_radius must be > 0 when telomere_k > 0")
 
-        self.period = int(period)
-        if self.period < 1:
-            raise ValueError(f"period must be >= 1; got {self.period}")
-
         # Small stable arrays. These are safe to cache.
         self._nuc_typeids = np.asarray(list(nucleolar_typeids), dtype=np.int32)
         self._exclusion_typeids = np.asarray(list(exclusion_typeids), dtype=np.int32)
         self._telo_typeids = np.asarray(list(telomere_typeids), dtype=np.int32)
 
-        self._has_run_once = False
-
     def set_forces(self, timestep):
-        """
-        Compute the combined force.
-
-        For period=1, forces are recomputed every HOOMD force evaluation.
-
-        For period>1, the previous force buffer is intentionally left untouched
-        on skipped steps. This is faster but approximate. Do not use period>1
-        during FIRE minimization or for final validation.
-        """
-        if self._has_run_once and self.period > 1 and (int(timestep) % self.period) != 0:
-            return
-
+        """Compute the combined force (recomputed every HOOMD force evaluation)."""
         with self.cpu_local_force_arrays as arrays:
             arrays.force[:] = 0.0
             arrays.potential_energy[:] = 0.0
@@ -144,8 +126,6 @@ class NuclearFields(hoomd.md.force.Custom):
 
                 if self.telomere_k > 0.0 and self._telo_typeids.size:
                     self._apply_telomere_periphery(arrays, pos, tid)
-
-        self._has_run_once = True
 
     def _apply_nucleolar_anchor(self, arrays, pos, tid):
         """Pull nucleolar particles back inside the ellipsoid."""
@@ -238,7 +218,6 @@ class NucleolarField(NuclearFields):
             nucleolar_typeids=target_typeids,
             exclusion_k=0.0,
             telomere_k=0.0,
-            period=1,
         )
 
 
@@ -253,7 +232,6 @@ class NucleolusExclusionField(NuclearFields):
             exclusion_k=k,
             exclusion_typeids=target_typeids,
             telomere_k=0.0,
-            period=1,
         )
 
 
@@ -269,5 +247,4 @@ class TelomerePeripheralField(NuclearFields):
             telomere_k=k,
             telomere_target_radius=target_radius,
             telomere_typeids=target_typeids,
-            period=1,
         )

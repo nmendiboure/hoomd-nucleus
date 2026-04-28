@@ -104,13 +104,8 @@ def _make_wall_force(ptc):
     return wall
 
 
-def _make_custom_fields(ptc, period: int = 1):
-    """Return the combined nuclear-confinement Custom force, or [] if all off.
-
-    `period` skips full force evaluation between calls — kept at 1 for FIRE
-    (energy minimisation needs accurate forces) and taken from
-    `ptc.nuclear_fields_period` during production.
-    """
+def _make_custom_fields(ptc):
+    """Return the combined nuclear-confinement Custom force, or [] if all off."""
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
     mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
 
@@ -133,7 +128,6 @@ def _make_custom_fields(ptc, period: int = 1):
         telomere_k=telomere_k,
         telomere_target_radius=float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius),
         telomere_typeids=[gn.BEAD_TYPES.index("telo")],
-        period=int(period),
     )]
 
 
@@ -446,7 +440,7 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
         harmonic_angles,
         _make_pair_force(ptc, include_nucleolus_attraction=True),
         _make_wall_force(ptc),
-    ] + _make_custom_fields(ptc, period=int(getattr(ptc, "nuclear_fields_period", 1)))
+    ] + _make_custom_fields(ptc)
 
     langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
     _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))

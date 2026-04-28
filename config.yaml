@@ -63,15 +63,6 @@ telomere_peripheral_k:              0.25
 telomere_target_radius_fraction:    0.88
 
 
-# ─── Custom nuclear fields ─────────────────────────────────── [tunable] ────
-# Combined NuclearFields force evaluation period (production only; FIRE
-# always evaluates every step). 1 = every step. 5–10 = update soft anchor /
-# exclusion / telomere fields every N steps and reuse the previous force
-# buffer in between, cutting Python overhead from these CPU forces by ~Nx.
-# Safe for soft Langevin fields; keep at 1 if you raise k significantly.
-nuclear_fields_period:  5
-
-
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
 # One harmonic bond per loop. Loops are sampled at the start of each
 # production replicate and ramped to full stiffness. Distribution is
