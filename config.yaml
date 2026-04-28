@@ -144,4 +144,23 @@ hic_output_prefix:     hic
 hic_block_size:        512
 hic_plot_enable:       true
 hic_plot_dpi:          300
-hic_plot_formats:      [png, pdf]
+hic_plot_formats:      [pdf]
+
+# Multi-resolution rebinning. Each value is a *target* bin size in bp; it must
+# be a multiple of bin_size and >= bin_size. The native bin_size is always
+# kept as the finest resolution (no need to repeat it here). Empty list = no
+# rebinning is performed beyond the native resolution.
+hic_rebin:                 [5000, 10000, 20000]
+
+# Export the contact map(s) as a multi-resolution cooler (.mcool). Each
+# resolution above (native + hic_rebin) is written under resolutions/<res>.
+hic_export_cooler:         true
+
+# Run ICE matrix balancing (cooler.balance) on every resolution of the .mcool.
+# Implies hic_export_cooler=true (auto-enabled).
+hic_balance_ice:           true
+hic_balance_ignore_diags:  2    # diagonals to mask out before balancing
+hic_balance_min_nnz:       10   # drop bins with fewer non-zero entries
+
+# Contact probability vs. genomic separation, P(s). Computed per resolution.
+hic_compute_ps:            true

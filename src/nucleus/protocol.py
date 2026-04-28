@@ -148,6 +148,17 @@ class Protocol:
         self.hic_plot_dpi = 300
         self.hic_plot_formats = ["png", "pdf"]
 
+        # Hi-C postprocessing: multi-resolution rebinning, .mcool export,
+        # ICE balancing (cooler) and contact-probability P(s).
+        # hic_rebin holds the *target* bin sizes in bp. Each value must be a
+        # multiple of the native bin_size and >= bin_size. Empty = native only.
+        self.hic_rebin = []
+        self.hic_export_cooler = False
+        self.hic_balance_ice = False
+        self.hic_balance_ignore_diags = 2
+        self.hic_balance_min_nnz = 10
+        self.hic_compute_ps = False
+
         self._uid = 0
         self._raw_config: dict[str, Any] = {}
 
@@ -278,6 +289,20 @@ class Protocol:
         if isinstance(self.hic_frame_stop, str) and self.hic_frame_stop.lower() in {"none", "null", ""}:
             self.hic_frame_stop = None
 
+        # hic_rebin: accept None/scalar/list, normalise to a sorted, deduped
+        # list of ints. The native bin_size is implicit and not required here.
+        rebin = self.hic_rebin
+        if rebin is None:
+            rebin_list = []
+        elif isinstance(rebin, (int, float)):
+            rebin_list = [int(rebin)]
+        elif isinstance(rebin, str):
+            s = rebin.strip().lower()
+            rebin_list = [] if s in {"", "none", "null"} else [int(rebin)]
+        else:
+            rebin_list = [int(x) for x in rebin]
+        self.hic_rebin = sorted({int(x) for x in rebin_list})
+
     def _validate(self):
         if self.seed is None:
             raise ValueError("seed must be set in the config file")
@@ -358,6 +383,30 @@ class Protocol:
         if int(self.hic_plot_dpi) <= 0:
             raise ValueError("hic_plot_dpi must be > 0")
 
+        # hic_rebin: each target must be a multiple of bin_size and >= bin_size.
+        bin_size = int(self.bin_size)
+        for target in self.hic_rebin:
+            target = int(target)
+            if target < bin_size:
+                raise ValueError(
+                    f"hic_rebin entry {target} is smaller than bin_size {bin_size}; "
+                    f"the native binning must be finer than every requested rebin window."
+                )
+            if target % bin_size != 0:
+                raise ValueError(
+                    f"hic_rebin entry {target} is not a multiple of bin_size {bin_size}; "
+                    f"choose a target that aligns on the native bead grid."
+                )
+        if int(self.hic_balance_ignore_diags) < 0:
+            raise ValueError("hic_balance_ignore_diags must be >= 0")
+        if int(self.hic_balance_min_nnz) < 0:
+            raise ValueError("hic_balance_min_nnz must be >= 0")
+        if bool(self.hic_balance_ice) and not bool(self.hic_export_cooler):
+            warn("hic",
+                 "hic_balance_ice=true requires hic_export_cooler=true (the .cool "
+                 "file is what ICE writes weights into); enabling export_cooler.")
+            self.hic_export_cooler = True
+
         if bool(self.loops_enable):
             # Cohesin loops in S. cerevisiae have a median size of ~10 kb,
             # so a bin coarser than 4 kb cannot resolve them. Disable them
@@ -409,6 +458,12 @@ class Protocol:
             "hic_plot_enable",
             "hic_plot_dpi",
             "hic_plot_formats",
+            "hic_rebin",
+            "hic_export_cooler",
+            "hic_balance_ice",
+            "hic_balance_ignore_diags",
+            "hic_balance_min_nnz",
+            "hic_compute_ps",
         }
         payload = {
             k: v for k, v in self.__dict__.items()
