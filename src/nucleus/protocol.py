@@ -34,9 +34,9 @@ class Protocol:
         self.nucleolus_pack_margin = 1.15
 
         # Nucleolus representation: "scaffold" uses non-genomic filler beads
-        # (GPU-native pair forces). "field" uses two analytic Custom forces
-        # (NucleolarField anchor + NucleolusExclusionField for chromatin).
-        self.nucleole_type = "scaffold"
+        # (GPU-native pair forces). "field" uses the combined NuclearFields
+        # Custom force (analytic anchor + chromatin exclusion).
+        self.nucleole_type = "field"
 
         # Non-genomic nucleolar scaffold (used only when nucleole_type = "scaffold")
         self.nucleolar_scaffold_count = "auto"
@@ -80,6 +80,11 @@ class Protocol:
         # Telomere peripheral tendency
         self.telomere_peripheral_k = 0.25
         self.telomere_target_radius_fraction = 0.88
+
+        # Combined NuclearFields Custom force evaluation period (production
+        # only; FIRE always uses 1). Skips re-evaluation between calls and
+        # reuses the previous force buffer — safe for soft Langevin fields.
+        self.nuclear_fields_period = 1
 
         # Static smc loops (10 user knobs, biological constraints hard-coded)
         self.loops_enable = False
@@ -235,6 +240,8 @@ class Protocol:
             raise ValueError("nucleolar_field_k must be >= 0")
         if float(self.nucleolus_exclusion_k) < 0.0:
             raise ValueError("nucleolus_exclusion_k must be >= 0")
+        if int(self.nuclear_fields_period) < 1:
+            raise ValueError("nuclear_fields_period must be >= 1")
 
         if float(self.nucleolus_pack_margin) < 1.0:
             raise ValueError("nucleolus_pack_margin must be >= 1.0")

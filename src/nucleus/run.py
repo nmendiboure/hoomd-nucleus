@@ -104,41 +104,37 @@ def _make_wall_force(ptc):
     return wall
 
 
-def _make_custom_fields(ptc):
-    fields = []
+def _make_custom_fields(ptc, period: int = 1):
+    """Return the combined nuclear-confinement Custom force, or [] if all off.
+
+    `period` skips full force evaluation between calls — kept at 1 for FIRE
+    (energy minimisation needs accurate forces) and taken from
+    `ptc.nuclear_fields_period` during production.
+    """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
     mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
 
-    # rDNA (and scaffold beads in scaffold mode) confinement inside the
-    # calibrated nucleolar ellipsoid.
-    if float(ptc.nucleolar_field_k) > 0.0:
-        nuc_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES]
-        fields.append(custom.NucleolarField(
-            k=float(ptc.nucleolar_field_k),
-            center=ptc.nucleolus_center,
-            axes=axes,
-            target_typeids=nuc_typeids,
-        ))
+    nucleolar_k = float(ptc.nucleolar_field_k)
+    # In scaffold mode, WCA cores of the scaffold beads handle chromatin
+    # exclusion from the nucleolar ellipsoid; no Custom force needed.
+    exclusion_k = float(ptc.nucleolus_exclusion_k) if mode == "field" else 0.0
+    telomere_k = float(ptc.telomere_peripheral_k)
 
-    # In field mode, push non-rDNA chromatin out of the nucleolar ellipsoid
-    # via an analytic exclusion field. In scaffold mode, the WCA cores of the
-    # scaffold beads provide this exclusion (no Custom force needed).
-    if mode == "field" and float(ptc.nucleolus_exclusion_k) > 0.0:
-        chrom_typeids = [gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES]
-        fields.append(custom.NucleolusExclusionField(
-            k=float(ptc.nucleolus_exclusion_k),
-            center=ptc.nucleolus_center,
-            axes=axes,
-            target_typeids=chrom_typeids,
-        ))
+    if nucleolar_k <= 0.0 and exclusion_k <= 0.0 and telomere_k <= 0.0:
+        return []
 
-    if float(ptc.telomere_peripheral_k) > 0.0:
-        fields.append(custom.TelomerePeripheralField(
-            k=float(ptc.telomere_peripheral_k),
-            target_radius=float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius),
-            target_typeids=[gn.BEAD_TYPES.index("telo")],
-        ))
-    return fields
+    return [custom.NuclearFields(
+        center=ptc.nucleolus_center,
+        axes=axes,
+        nucleolar_k=nucleolar_k,
+        nucleolar_typeids=[gn.BEAD_TYPES.index(t) for t in gn.NUCLEOLAR_TYPES],
+        exclusion_k=exclusion_k,
+        exclusion_typeids=[gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES],
+        telomere_k=telomere_k,
+        telomere_target_radius=float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius),
+        telomere_typeids=[gn.BEAD_TYPES.index("telo")],
+        period=int(period),
+    )]
 
 
 def _set_langevin_gamma(langevin, particle_types, gamma):
@@ -450,7 +446,7 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
         harmonic_angles,
         _make_pair_force(ptc, include_nucleolus_attraction=True),
         _make_wall_force(ptc),
-    ] + _make_custom_fields(ptc)
+    ] + _make_custom_fields(ptc, period=int(getattr(ptc, "nuclear_fields_period", 1)))
 
     langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
     _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
