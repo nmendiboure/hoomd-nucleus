@@ -4,8 +4,19 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              2000      # bp / bead
-nucleus_radius:        20        # sigma; ~1 µm for 50 nm beads
+bin_size:              5000      # bp / bead
+
+# Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
+#   (A) Set nucleus_radius_um (physical radius in microns; yeast = 1.0) and
+#       nucleus_phi (chromatin volume fraction; yeast G2/M ~ 0.08-0.15). The
+#       sigma unit is then derived so that
+#           sigma_nm = (8 * phi / N_beads)^(1/3) * R_um_nm
+#           nucleus_radius = R_um_nm / sigma_nm.
+#   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
+nucleus_radius_um:     1.0
+nucleus_phi:           0.10
+nucleus_radius:        null
+
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
@@ -69,14 +80,14 @@ rattle_tolerance:                   1.0e-5
 # production replicate and ramped to full stiffness. Distribution is
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
 # loops cannot span a centromere or overlap each other.
-loops_enable:                  true
-loops_mean_spacing_kb:         20.0    # average spacing between loops
-loops_size_min_kb:              5.0      # avoid tiny local loops
-loops_size_max_kb:             50.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            10.0      # most loops remain short
-loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
-loops_exclude_telo_kb:         30.0      # avoid artificial end-looping
-loops_min_gap_kb:               5.0      # avoid loop pileups
+loops_enable:                  false
+loops_mean_spacing_kb:         10.0    # average spacing between loops
+loops_size_min_kb:              8.0      # avoid tiny local loops
+loops_size_max_kb:             35.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            12.0      # most loops remain short
+loops_exclude_cen_kb:          20.0      # avoid overconstraining pericentromeres first
+loops_exclude_telo_kb:         10.0      # avoid artificial end-looping
+loops_min_gap_kb:              10.0      # avoid loop pileups
 loops_bond_k:                   5.0      # weak/moderate harmonic loop restraint
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────

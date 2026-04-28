@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import random
 from typing import Any
@@ -16,7 +17,17 @@ class Protocol:
         # Geometry
         self.seed = 0
         self.bin_size = 5000
-        self.nucleus_radius = 20.0
+        # Nucleus size: resolved by _resolve_nucleus_geometry() into a
+        # final `nucleus_radius` in sigma units. Two modes (see _resolve):
+        #   A) Biological: nucleus_radius_um (microns) + nucleus_phi
+        #      (chromatin volume fraction)  ->  sigma derived from packing.
+        #   B) Explicit: nucleus_radius in sigma units (overrides A).
+        self.nucleus_radius = None
+        self.nucleus_radius_um = 1.0
+        self.nucleus_phi = 0.10
+        # Diagnostics filled in by _resolve_nucleus_geometry.
+        self.sigma_nm = None
+        self.phi_effective = None
         self.spb_wall_fraction = 0.95
         self.rabl_cen_shell = 5.0
         self.blender = False
@@ -141,6 +152,7 @@ class Protocol:
         self._load(path)
         self._convert_power10_strings()
         self._normalise_fields()
+        self._resolve_nucleus_geometry()
         self._validate()
         self._set_seed(int(self.seed))
         self._convert_degrees_to_radians()
@@ -184,6 +196,72 @@ class Protocol:
                         setattr(self, attr, float(stripped))
                 except ValueError:
                     pass
+
+    def _resolve_nucleus_geometry(self):
+        """Resolve nucleus_radius (sigma units) from the user inputs.
+
+        Mode A (biological, default)
+            nucleus_radius is None  ->  derive from nucleus_radius_um +
+            nucleus_phi by chromatin-volume conservation
+                  N * (pi/6) * sigma^3 = phi * (4/3) * pi * R_um^3.
+
+        Mode B (explicit)
+            nucleus_radius is set  ->  used as-is (floored). nucleus_phi
+            is ignored; phi_effective is reported instead.
+
+        Canonical values (snapped for barcode stability and readability):
+            nucleus_radius_um  -> rounded to 0.1 micron
+            nucleus_radius     -> floored to an integer in sigma units
+        sigma_nm and phi_effective are then recomputed from these two,
+        so the printed geometry is internally consistent.
+        """
+        import nucleus.genome as gn
+
+        N = gn.total_n_chromatin_beads(int(self.bin_size))
+        R_sigma_in = self.nucleus_radius
+        R_um_in = self.nucleus_radius_um
+        phi = self.nucleus_phi
+
+        if R_sigma_in is not None:
+            # Mode B: explicit sigma, floored. R_um (rounded) anchors
+            # sigma_nm; if absent, sigma_nm is unknown.
+            R_sigma_int = int(math.floor(float(R_sigma_in)))
+            if R_sigma_int < 1:
+                raise ValueError("nucleus_radius must floor to >= 1 sigma")
+            if R_um_in is not None and float(R_um_in) > 0.0:
+                R_um = round(float(R_um_in), 1)
+                self.nucleus_radius_um = R_um
+                self.sigma_nm = R_um * 1000.0 / R_sigma_int
+            else:
+                self.sigma_nm = None
+            self.nucleus_radius = float(R_sigma_int)
+            self.phi_effective = N / (8.0 * R_sigma_int ** 3)
+            return
+
+        if R_um_in is None or phi is None:
+            raise ValueError(
+                "Set either nucleus_radius (sigma units) explicitly, OR both "
+                "nucleus_radius_um (e.g. 1.0) and nucleus_phi (e.g. 0.10)."
+            )
+        R_um = round(float(R_um_in), 1)
+        phi = float(phi)
+        if R_um <= 0.0:
+            raise ValueError("nucleus_radius_um must be > 0 (rounded to 0.1)")
+        if not (0.001 <= phi <= 0.45):
+            raise ValueError("nucleus_phi must be in [0.001, 0.45]")
+
+        R_um_nm = R_um * 1000.0
+        sigma_target_nm = (8.0 * phi / N) ** (1.0 / 3.0) * R_um_nm
+        R_sigma_int = int(math.floor(R_um_nm / sigma_target_nm))
+        if R_sigma_int < 1:
+            raise ValueError("derived nucleus_radius < 1 sigma; raise R_um or lower phi")
+
+        # Re-anchor on the snapped values so sigma_nm and phi_effective
+        # match exactly what the build will see.
+        self.nucleus_radius_um = R_um
+        self.nucleus_radius = float(R_sigma_int)
+        self.sigma_nm = R_um_nm / R_sigma_int
+        self.phi_effective = N / (8.0 * R_sigma_int ** 3)
 
     def _normalise_fields(self):
         if isinstance(self.hic_plot_formats, str):

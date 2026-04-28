@@ -22,7 +22,7 @@ import gsd.hoomd
 from tqdm import tqdm
 
 import nucleus.genome as gn
-from nucleus._log import info
+from nucleus._log import info, warn
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +440,32 @@ def set_chromosomes(protocol, npz_path=None):
     starts = np.concatenate([[0], np.cumsum(l_poly[:-1])]).astype(int)
     n_chrom = int(sum(l_poly))
 
+    # Geometry banner + sanity warnings BEFORE the heavy SAW work, so the
+    # user sees what they got (and any warning) even if the build fails.
+    sigma_nm = getattr(protocol, "sigma_nm", None)
+    phi_effective = float(n_chrom) / (8.0 * R ** 3)
+    R_um_attr = getattr(protocol, "nucleus_radius_um", None)
+    if sigma_nm is not None and R_um_attr is not None:
+        info("build",
+             f"geometry: R = {R:.0f} sigma = {float(R_um_attr):.1f} um "
+             f"(sigma = {sigma_nm:.0f} nm, phi = {phi_effective:.3f}) | bin = {bin_size} bp")
+    else:
+        info("build",
+             f"geometry: R = {R:.0f} sigma | bin = {bin_size} bp | phi = {phi_effective:.3f}")
+    if phi_effective > 0.30:
+        warn("build",
+             f"phi = {phi_effective:.2f} > 0.30: chromatin is densely packed; "
+             f"the build may stall and FIRE may eject particles. Increase "
+             f"nucleus_radius_um or lower nucleus_phi.")
+    elif phi_effective < 0.02:
+        warn("build",
+             f"phi = {phi_effective:.2f} < 0.02: unrealistically dilute for "
+             f"yeast (typical 0.08-0.15). Check nucleus_radius_um / nucleus_phi.")
+    if R < 8.0:
+        warn("build",
+             f"R = {R:.1f} sigma is very small for {n_chrom} beads; the "
+             f"coarse-grain resolution barely fits in the nucleus.")
+
     c12 = gn.RDNA_CHR_IDX
     s_c12 = int(starts[c12])
     n_c12 = int(l_poly[c12])
@@ -718,8 +744,7 @@ def set_chromosomes(protocol, npz_path=None):
     bond_lens = np.linalg.norm(bond_vec, axis=1)
 
     info("build",
-         f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb) "
-         f"| bin {bin_size} bp | R {R:.1f} sigma")
+         f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb)")
     info("build",
          f"nucleolus {100 * nuc_frac:.1f}% "
          f"(axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
