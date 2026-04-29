@@ -8,20 +8,6 @@ project(hoomd_ellipsoid LANGUAGES CXX)
 # ----------------------------------------------------------------------------
 find_package(HOOMD 6.0 CONFIG REQUIRED)
 
-# ----------------------------------------------------------------------------
-# Detect whether HOOMD itself was compiled with GPU (HIP) support. The HOOMD
-# CMake config exports ENABLE_HIP as an INTERFACE_COMPILE_DEFINITION on its
-# imported target whenever GPU is available; we mirror that here.
-# ----------------------------------------------------------------------------
-get_target_property(_hoomd_defs HOOMD::_hoomd INTERFACE_COMPILE_DEFINITIONS)
-set(HOOMD_HAS_GPU OFF)
-if(_hoomd_defs MATCHES "ENABLE_HIP")
-    set(HOOMD_HAS_GPU ON)
-    message(STATUS "HOOMD has GPU support; enabling HIP for the plugin.")
-    enable_language(HIP)
-else()
-    message(STATUS "HOOMD has no GPU support; building CPU-only plugin.")
-endif()
 
 # ----------------------------------------------------------------------------
 # Sources. The .cu file is only compiled when GPU support is available.
@@ -30,10 +16,6 @@ set(_sources
     module.cc
     EllipsoidConfinementForce.cc
 )
-if(HOOMD_HAS_GPU)
-    list(APPEND _sources EllipsoidConfinementForceGPU.cu)
-    set_source_files_properties(EllipsoidConfinementForceGPU.cu PROPERTIES LANGUAGE HIP)
-endif()
 
 # ----------------------------------------------------------------------------
 # Build the python extension. pybind11_add_module is provided by HOOMD's
