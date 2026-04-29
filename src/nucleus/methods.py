@@ -7,7 +7,33 @@ import sys
 
 import hoomd
 
-from nucleus._log import info
+from nucleus._log import MPI, SIZE, info
+
+
+def _isolated_communicator():
+    """Return a HOOMD communicator pinned to a single rank, or None.
+
+    Two cases:
+      - HOOMD compiled with MPI: when the driver runs under ``mpiexec -n N``,
+        the default ``hoomd.device.*`` constructor grabs ``MPI.COMM_WORLD``
+        and tries to domain-decompose across every rank. Pinning each rank
+        to ``MPI.COMM_SELF`` keeps the simulations independent.
+      - HOOMD serial build (e.g. the conda CPU package): the C++ side has no
+        MPI symbols and ``hoomd.communicator.Communicator(mpi_comm=...)``
+        raises "mpi_comm is not supported in serial builds". Returning None
+        lets HOOMD fall back to its built-in serial communicator, which is
+        exactly what we want — each rank runs its own independent simulator
+        at the OS-process level.
+
+    Detected by trying once and caching the outcome.
+    """
+    if MPI is None or SIZE <= 1:
+        return None
+    try:
+        return hoomd.communicator.Communicator(mpi_comm=MPI.COMM_SELF)
+    except RuntimeError:
+        # Serial HOOMD build: nothing to do, every rank is already isolated.
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -44,21 +70,26 @@ def get_device(notice_level: int = 2, device: str = "auto"):
     if choice not in {"auto", "cpu", "gpu"}:
         raise ValueError(f"device must be 'auto', 'cpu' or 'gpu' (got '{device}')")
 
+    comm = _isolated_communicator()
+    kwargs = {"notice_level": notice_level}
+    if comm is not None:
+        kwargs["communicator"] = comm
+
     if choice == "cpu":
-        dev = hoomd.device.CPU(notice_level=notice_level)
+        dev = hoomd.device.CPU(**kwargs)
         info("setup", "device CPU (forced)")
         return dev
 
     if choice == "gpu":
-        dev = hoomd.device.GPU(notice_level=notice_level)
+        dev = hoomd.device.GPU(**kwargs)
         info("setup", f"device GPU forced ({dev.device})")
         return dev
 
     try:
-        dev = hoomd.device.GPU(notice_level=notice_level)
+        dev = hoomd.device.GPU(**kwargs)
         info("setup", f"device GPU ({dev.device})")
     except RuntimeError:
-        dev = hoomd.device.CPU(notice_level=notice_level)
+        dev = hoomd.device.CPU(**kwargs)
         info("setup", "device CPU")
     return dev
 

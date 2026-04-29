@@ -15,6 +15,12 @@ dependencies:
   - eigen=3.4.*
   - pybind11>=2.12
 
+  # MPI: each replicate is one independent process; mpich is the local
+  # implementation, mpi4py exposes COMM_WORLD on the Python side. Same
+  # stack as genomatch.
+  - mpich=4.*
+  - mpi4py=4.*
+
   # Numerics + I/O.
   - gsd=4.2.*
   - h5py=3.11.*

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from collections import deque
 
 import gsd.hoomd
 import hoomd
@@ -18,9 +19,17 @@ import nucleus.hic as hic
 import nucleus.loops as loops_mod
 import nucleus.methods as md
 import nucleus.protocol as protocol
-from nucleus._log import info, warn
+from nucleus._log import COMM, RANK, SIZE, info, warn
 
 from hoomd_ellipsoid import EllipsoidConfinement
+
+# --- MPI dispatch tags -----------------------------------------------------
+# Worker -> master "give me work"; master -> worker "rep idx or None==stop";
+# worker -> master "result payload". Distinct integer tags keep the master's
+# select-style loop unambiguous.
+_TAG_REQUEST = 11
+_TAG_WORK = 12
+_TAG_RESULT = 13
 
 # Internal constants for the loop harmonic bonds.
 _LOOPS_BOND_R0 = 1.0
@@ -239,7 +248,11 @@ def _write_json(path: str, payload):
 
 
 def _rep_label(rep_idx: int, n_reps: int) -> str:
-    """Human-readable replicate label used consistently in logs."""
+    """Human-readable replicate label used consistently in logs.
+
+    Format kept identical in sequential and MPI mode; the rank prefix is
+    added by the logger itself so callers do not have to know about MPI.
+    """
     return f"rep {int(rep_idx) + 1:>3}/{int(n_reps)}"
 
 
@@ -502,7 +515,7 @@ def _run_production_for_replicate(
         loops=loops,
     )
 
-    cm.step_progress_updater(sim, total=int(ptc.n_run_steps), desc="Production")
+    cm.step_progress_updater(sim, total=int(ptc.n_run_steps), desc=f"Production {label}")
     sim.operations.writers.append(hoomd.write.GSD(
         filename=traj_path,
         trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
@@ -749,46 +762,168 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
     return seed_payload
 
 
+# --- MPI master / worker ---------------------------------------------------
+
+def _barrier():
+    """Block until all ranks reach this point. No-op without MPI."""
+    if COMM is not None and SIZE > 1:
+        COMM.Barrier()
+
+
+def _run_sequential(device, ptc, out: str, n_reps: int) -> list[dict]:
+    """Sequential driver: replicates are processed in order on rank 0."""
+    manifest = []
+    for rep_idx in range(n_reps):
+        manifest.append(_run_one_replicate(
+            device=device, ptc_base=ptc, outdir=out, rep_idx=rep_idx,
+        ))
+    return manifest
+
+
+def _run_master(n_reps: int) -> list[dict]:
+    """Dynamic dispatcher running on rank 0.
+
+    Hands one replicate at a time to whichever worker asks for work next, and
+    sends a ``None`` "stop" payload to each worker once the queue is drained.
+    Returns the collected manifest (unsorted; sorted by replicate index here
+    before returning to the caller).
+    """
+    pending = deque(range(int(n_reps)))
+    n_workers = SIZE - 1
+    workers_remaining = n_workers
+    in_flight = 0
+    manifest: list[dict] = []
+
+    info("mpi", f"master rank 0 dispatching {n_reps} replicate(s) "
+                f"to {n_workers} worker rank(s)")
+
+    from mpi4py import MPI as _MPI  # local import: only reached when MPI active
+    status = _MPI.Status()
+    while workers_remaining > 0:
+        msg = COMM.recv(source=_MPI.ANY_SOURCE, tag=_MPI.ANY_TAG, status=status)
+        src = status.Get_source()
+        tag = status.Get_tag()
+
+        if tag == _TAG_REQUEST:
+            if pending:
+                rep_idx = pending.popleft()
+                COMM.send(int(rep_idx), dest=src, tag=_TAG_WORK)
+                in_flight += 1
+                info("mpi", f"-> rank {src:>2} assigned rep {rep_idx + 1:>3}/{n_reps} "
+                            f"(remaining queue: {len(pending)}, in-flight: {in_flight})")
+            else:
+                COMM.send(None, dest=src, tag=_TAG_WORK)
+                workers_remaining -= 1
+                info("mpi", f"-> rank {src:>2} stop signal "
+                            f"(workers still busy: {workers_remaining})")
+
+        elif tag == _TAG_RESULT:
+            in_flight -= 1
+            manifest.append(msg)
+            done = len(manifest)
+            info("mpi", f"<- rank {src:>2} finished rep {int(msg['replicate']) + 1:>3}/{n_reps} "
+                        f"(completed: {done}/{n_reps}, in-flight: {in_flight})")
+        else:
+            warn("mpi", f"unexpected tag {tag} from rank {src}, ignoring")
+
+    manifest.sort(key=lambda r: int(r["replicate"]))
+    return manifest
+
+
+def _run_worker(device, ptc, out: str):
+    """Worker loop: ask for a replicate, run it, return the payload, repeat.
+
+    Exits cleanly when the master answers a request with ``None``.
+    """
+    info("mpi", f"worker rank {RANK} ready")
+    while True:
+        COMM.send(None, dest=0, tag=_TAG_REQUEST)
+        rep_idx = COMM.recv(source=0, tag=_TAG_WORK)
+        if rep_idx is None:
+            info("mpi", f"worker rank {RANK} stop")
+            return
+        payload = _run_one_replicate(
+            device=device, ptc_base=ptc, outdir=out, rep_idx=int(rep_idx),
+        )
+        COMM.send(payload, dest=0, tag=_TAG_RESULT)
+
+
 # --- Public driver ---------------------------------------------------------
 
 def run(config_path: str, outdir: str = None):
-    """Run independent build -> loops -> FIRE -> production for each replicate."""
+    """Run independent build -> loops -> FIRE -> production for each replicate.
+
+    Parallelism model (same as genomatch):
+        - One MPI rank per CPU core, no threading.
+        - SIZE == 1   -> plain sequential loop.
+        - SIZE  > 1   -> rank 0 is a *dynamic* master that hands one
+                          replicate at a time to whichever worker asks for
+                          work; ranks 1..SIZE-1 run replicates independently.
+
+    Each replicate is fully independent: separate build, FIRE, production,
+    and seeds derived deterministically from ``base_seed + rep_idx``.
+    """
     ptc = protocol.Protocol(config_path)
     barcode = str(ptc.uid)
 
     project_dir = os.path.dirname(os.path.abspath(config_path))
     data = os.path.join(outdir, "data") if outdir else os.path.join(project_dir, "data")
     out = os.path.join(data, barcode)
-    os.makedirs(out, exist_ok=True)
 
-    md.check_barcode(barcode, data, config_path)
+    # --- Setup phase: shared filesystem state, rank 0 only --------------
+    if RANK == 0:
+        os.makedirs(out, exist_ok=True)
+        md.check_barcode(barcode, data, config_path)
+        if bool(ptc.production_overwrite):
+            _remove_old_replicate_outputs(out)
 
-    if bool(ptc.production_overwrite):
-        _remove_old_replicate_outputs(out)
-
-    device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
-
-    _log_protocol_summary(ptc, out)
-
-    if bool(ptc.blender):
-        obj_path = os.path.join(out, f"sphere_R{ptc.nucleus_radius}.obj")
-        if not os.path.exists(obj_path):
-            info("mesh", f"writing nucleus sphere -> {os.path.basename(obj_path)}")
-            md.make_blender_sphere(float(ptc.nucleus_radius), obj_path)
+        if SIZE > 1:
+            info("mpi", f"MPI active: {SIZE} ranks (1 master + {SIZE - 1} workers)")
         else:
-            info("mesh", f"reusing nucleus sphere -> {os.path.basename(obj_path)}")
+            info("mpi", "sequential mode (SIZE=1)")
+
+        _log_protocol_summary(ptc, out)
+
+        if bool(ptc.blender):
+            obj_path = os.path.join(out, f"sphere_R{ptc.nucleus_radius}.obj")
+            if not os.path.exists(obj_path):
+                info("mesh", f"writing nucleus sphere -> {os.path.basename(obj_path)}")
+                md.make_blender_sphere(float(ptc.nucleus_radius), obj_path)
+            else:
+                info("mesh", f"reusing nucleus sphere -> {os.path.basename(obj_path)}")
+
+    # All ranks wait until rank 0 has set up the output directory and
+    # potentially wiped stale outputs before any worker starts touching it.
+    _barrier()
 
     n_reps = int(ptc.production_replicates)
     run_t0 = time.time()
-    manifest = []
-    for rep_idx in range(n_reps):
-        manifest.append(_run_one_replicate(device=device, ptc_base=ptc, outdir=out, rep_idx=rep_idx))
 
-    manifest_path = os.path.join(out, "replicate_seeds.json")
-    _write_json(manifest_path, manifest)
-    info("run", f"all {n_reps} independent replicate(s) done in {_fmt_seconds(time.time() - run_t0)}")
-    info("run", f"manifest -> {manifest_path}")
+    # --- Replicate execution -------------------------------------------
+    if SIZE == 1:
+        device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
+        manifest = _run_sequential(device, ptc, out, n_reps)
+    elif RANK == 0:
+        # Master does no HOOMD work; it only dispatches and collects.
+        manifest = _run_master(n_reps)
+    else:
+        device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
+        _run_worker(device, ptc, out)
+        manifest = None  # workers contribute via TAG_RESULT messages
 
-    if bool(ptc.hic_enable):
-        info("hic", "start from completed trajectories")
-        hic.make_hic_from_directory(out)
+    # --- Manifest + Hi-C: rank 0 only after all workers finish ---------
+    _barrier()
+
+    if RANK == 0:
+        manifest_path = os.path.join(out, "replicate_seeds.json")
+        _write_json(manifest_path, manifest or [])
+        elapsed = _fmt_seconds(time.time() - run_t0)
+        scope = f"{SIZE} ranks" if SIZE > 1 else "sequential"
+        info("run", f"all {n_reps} independent replicate(s) done in {elapsed} ({scope})")
+        info("run", f"manifest -> {manifest_path}")
+
+        if bool(ptc.hic_enable):
+            info("hic", "start from completed trajectories")
+            hic.make_hic_from_directory(out)
+
+    _barrier()

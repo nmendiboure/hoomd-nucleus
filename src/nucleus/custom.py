@@ -3,24 +3,70 @@ from __future__ import annotations
 import hoomd
 from tqdm import tqdm
 
+from nucleus._log import SIZE, info
+
 
 # ---------------------------------------------------------------------------
-# Progress bar (single tqdm wrapper used by every long-running stage)
+# Progress reporting
 # ---------------------------------------------------------------------------
 #
-# Two flavours, one bar style. The ``bar_format`` is fixed here so FIRE,
-# production and any other long stage all render identically.
+# Two flavours, one rendering rule:
+#
+#   - Sequential (SIZE == 1): single tqdm bar per stage, fixed bar_format.
+#   - MPI (SIZE > 1):         no tqdm. Each rank logs one line per block /
+#                             checkpoint via the rank-aware [_log.info]
+#                             prefix, so interleaved output stays readable.
+#
+# The label passed in ``desc``/``label`` already encodes seed + replicate,
+# so the line printed under MPI is the requested ``RANK SEED REP STEP``.
 # ---------------------------------------------------------------------------
 
 _BAR_FORMAT = "{desc:<24}{percentage:3.0f}%|{bar:50}{r_bar}"
 
 
-class ProgressBar:
-    """Block-counting progress bar. ``advance(k)`` after each block.
+class _MPIProgressBar:
+    """Drop-in stand-in for tqdm under MPI.
 
-    Use this when *you* drive the loop (FIRE, custom retry loops, etc.).
-    The bar is closed by exiting the ``with`` block.
+    Emits a single info line every ``log_every`` advances (and at completion).
+    No carriage returns, no ANSI bar — safe to mix with other ranks' output.
     """
+
+    def __init__(self, total: int, desc: str, log_every: int | None = None):
+        self._total = int(total)
+        self._desc = str(desc)
+        self._n = 0
+        self._log_every = int(log_every) if log_every else max(1, self._total // 10 or 1)
+        self._last_logged = -1
+
+    def advance(self, n: int = 1) -> None:
+        if n <= 0:
+            return
+        self._n += int(n)
+        if self._n >= self._total:
+            self._emit(force=True)
+            return
+        if self._n - self._last_logged >= self._log_every:
+            self._emit()
+
+    def _emit(self, force: bool = False) -> None:
+        pct = 100.0 * self._n / max(1, self._total)
+        info("step", f"{self._desc} {self._n:>6}/{self._total} ({pct:5.1f}%)"
+                     + (" done" if force else ""))
+        self._last_logged = self._n
+
+    def close(self) -> None:
+        if self._last_logged != self._n:
+            self._emit(force=True)
+
+    def __enter__(self) -> "_MPIProgressBar":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+class _TqdmProgressBar:
+    """Block-counting tqdm bar (sequential mode)."""
 
     def __init__(self, total: int, desc: str, colour: str | None = None):
         self._tqdm = tqdm(
@@ -38,14 +84,29 @@ class ProgressBar:
     def close(self) -> None:
         self._tqdm.close()
 
-    def __enter__(self) -> "ProgressBar":
+    def __enter__(self) -> "_TqdmProgressBar":
         return self
 
     def __exit__(self, *exc) -> None:
         self.close()
 
 
-class _StepProgressAction(hoomd.custom.Action):
+def ProgressBar(total: int, desc: str, colour: str | None = None):
+    """Return the appropriate progress reporter for the active MPI mode.
+
+    Use as a context manager: ``with ProgressBar(...) as bar: bar.advance()``.
+    Sequential -> tqdm. MPI -> rank-aware step lines.
+    """
+    if SIZE > 1:
+        return _MPIProgressBar(total=total, desc=desc)
+    return _TqdmProgressBar(total=total, desc=desc, colour=colour)
+
+
+# ---------------------------------------------------------------------------
+# HOOMD-driven step counter
+# ---------------------------------------------------------------------------
+
+class _StepProgressTqdmAction(hoomd.custom.Action):
     """tqdm bar advanced by HOOMD via a CustomUpdater trigger."""
 
     def __init__(self, total: int, desc: str, period: int, colour: str | None):
@@ -65,6 +126,30 @@ class _StepProgressAction(hoomd.custom.Action):
             self._tqdm.update(min(self._period, remaining))
 
 
+class _StepProgressMPIAction(hoomd.custom.Action):
+    """One info line per progress checkpoint under MPI.
+
+    Format: ``[r<rank> step   ] <desc> <n>/<total> (xx.x%)``.
+    """
+
+    def __init__(self, total: int, desc: str, period: int, log_every_steps: int):
+        self._total = int(total)
+        self._period = int(period)
+        self._log_every_steps = int(log_every_steps)
+        self._desc = str(desc)
+        self._n = 0
+        self._last_logged = -log_every_steps  # force first log
+
+    def act(self, timestep: int) -> None:
+        if self._n >= self._total:
+            return
+        self._n = min(self._n + self._period, self._total)
+        if (self._n - self._last_logged) >= self._log_every_steps or self._n >= self._total:
+            pct = 100.0 * self._n / max(1, self._total)
+            info("step", f"{self._desc} {self._n:>8}/{self._total} ({pct:5.1f}%)")
+            self._last_logged = self._n
+
+
 def step_progress_updater(
     sim: hoomd.Simulation,
     total: int,
@@ -73,11 +158,12 @@ def step_progress_updater(
     colour: str | None = "yellow",
     period: int | None = None,
 ) -> None:
-    """Attach a step-counting progress bar to ``sim``.
+    """Attach a step-counting reporter to ``sim``.
 
-    Use this for HOOMD-driven runs (production, equilibration).
-    The bar updates every ``period`` steps; default = 5000 steps capped to
-    the total step count.
+    Sequential: tqdm bar updated every ``period`` steps.
+    MPI:        one ``info("step", ...)`` line per ~10 checkpoints (or
+                ``period`` if it is already coarse), so the master log stays
+                readable when several ranks run in parallel.
     """
     total = int(total)
     if total <= 0:
@@ -85,8 +171,15 @@ def step_progress_updater(
     if period is None:
         period = min(5000, max(1, total))
     period = int(period)
-    sim.operations.updaters.append(hoomd.update.CustomUpdater(
-        action=_StepProgressAction(total=total, desc=desc, period=period, colour=colour),
-        trigger=period,
-    ))
 
+    if SIZE > 1:
+        # Coarser cadence than tqdm: roughly 10 lines over the run, but never
+        # finer than the trigger period itself.
+        log_every_steps = max(period, max(1, total // 10))
+        action = _StepProgressMPIAction(
+            total=total, desc=desc, period=period, log_every_steps=log_every_steps,
+        )
+    else:
+        action = _StepProgressTqdmAction(total=total, desc=desc, period=period, colour=colour)
+
+    sim.operations.updaters.append(hoomd.update.CustomUpdater(action=action, trigger=period))

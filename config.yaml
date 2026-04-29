@@ -14,11 +14,11 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.10
+nucleus_phi:           0.08
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
-rabl_cen_shell:        5.0       # initial centromere shell around the SPB
+rabl_cen_shell:        6.0       # initial centromere shell around the SPB
 blender:               true
 notice_level:          2
 device:                cpu    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
@@ -81,7 +81,7 @@ rattle_tolerance:                   1.0e-5
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
 # loops cannot span a centromere or overlap each other.
 loops_enable:                  false
-loops_mean_spacing_kb:         10.0    # average spacing between loops
+loops_mean_spacing_kb:         40.0    # average spacing between loops
 loops_size_min_kb:              8.0      # avoid tiny local loops
 loops_size_max_kb:             35.0      # allow some distal CAR-CAR loops
 loops_size_mean_kb:            12.0      # most loops remain short
@@ -114,7 +114,7 @@ fire_max_displacement: 0.05
 n_fire_core_blocks:    40
 n_fire_full_blocks:    40
 n_fire_steps:          1000
-fire_dump_period:      1000
+fire_dump_period:      5000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
@@ -124,9 +124,9 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
-n_run_steps:          100_000
+n_run_steps:          200_000
 run_dump_period:        2_000
-production_replicates:     30
+production_replicates:     50
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
@@ -150,7 +150,7 @@ hic_plot_formats:      [pdf]
 # be a multiple of bin_size and >= bin_size. The native bin_size is always
 # kept as the finest resolution (no need to repeat it here). Empty list = no
 # rebinning is performed beyond the native resolution.
-hic_rebin:                 [5000, 10000, 20000]
+hic_rebin:                 [10000, 20000]
 
 # Export the contact map(s) as a multi-resolution cooler (.mcool). Each
 # resolution above (native + hic_rebin) is written under resolutions/<res>.
