@@ -12,16 +12,15 @@ import hoomd
 import numpy as np
 
 import nucleus.build as build
-import nucleus.custom as custom
-
-from hoomd_ellipsoid import EllipsoidConfinement
-
 import nucleus.genome as gn
+import nucleus.custom as cm
 import nucleus.hic as hic
 import nucleus.loops as loops_mod
 import nucleus.methods as md
 import nucleus.protocol as protocol
 from nucleus._log import info, warn
+
+from hoomd_ellipsoid import EllipsoidConfinement
 
 # Internal constants for the loop harmonic bonds.
 _LOOPS_BOND_R0 = 1.0
@@ -95,12 +94,25 @@ def _make_wall_force(ptc):
 
 
 def _make_custom_fields(ptc):
+    """Return the native ellipsoidal confinement force, or [] if off.
+
+    Implemented by the hoomd_ellipsoid C++/CUDA plugin; same physics as the
+    legacy NuclearFields Python force, no per-step Python overhead.
+
+    Telomere confinement is not a field anymore: telomeres run on a
+    hoomd.md.manifold.Sphere via rattle integrators (see _telomere_manifold).
+    """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
     mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
+
     nucleolar_k = float(ptc.nucleolar_field_k)
+    # In scaffold mode, WCA cores of the scaffold beads handle chromatin
+    # exclusion from the nucleolar ellipsoid; the exclusion field is off.
     exclusion_k = float(ptc.nucleolus_exclusion_k) if mode == "field" else 0.0
+
     if nucleolar_k <= 0.0 and exclusion_k <= 0.0:
         return []
+
     return [EllipsoidConfinement(
         center=ptc.nucleolus_center,
         axes=axes,
@@ -490,11 +502,7 @@ def _run_production_for_replicate(
         loops=loops,
     )
 
-    update_every = min(5000, max(1, int(ptc.n_run_steps)))
-    sim.operations.updaters.append(hoomd.update.CustomUpdater(
-        action=custom.DisplayBar(n=int(ptc.n_run_steps), update_period=update_every),
-        trigger=update_every,
-    ))
+    cm.step_progress_updater(sim, total=int(ptc.n_run_steps), desc="Production")
     sim.operations.writers.append(hoomd.write.GSD(
         filename=traj_path,
         trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),

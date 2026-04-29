@@ -19,10 +19,10 @@ import math
 
 import numpy as np
 import gsd.hoomd
-from tqdm import tqdm
 
 import nucleus.genome as gn
 from nucleus._log import info, warn
+from nucleus.custom import ProgressBar
 
 
 # ---------------------------------------------------------------------------
@@ -858,23 +858,14 @@ def fire_calibration(
     simulation.run(0)
     e0 = thermo.potential_energy / n_particles
 
-    bar = tqdm(
-        total=n_blocks,
-        desc=label,
-        colour=colour,
-        leave=True,
-        bar_format="{desc:<24}{percentage:3.0f}%|{bar:50}{r_bar}",
-    )
     blocks_used = n_blocks
-    try:
+    with ProgressBar(total=n_blocks, desc=label, colour=colour) as bar:
         for i in range(n_blocks):
             simulation.run(n_steps)
-            bar.update(1)
+            bar.advance()
             if fire.converged:
                 blocks_used = i + 1
                 break
-    finally:
-        bar.close()
 
     e1 = thermo.potential_energy / n_particles
     status = "converged" if fire.converged else "max blocks"
