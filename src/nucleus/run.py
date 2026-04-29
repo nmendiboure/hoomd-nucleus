@@ -13,6 +13,9 @@ import numpy as np
 
 import nucleus.build as build
 import nucleus.custom as custom
+
+from hoomd_ellipsoid import EllipsoidConfinement
+
 import nucleus.genome as gn
 import nucleus.hic as hic
 import nucleus.loops as loops_mod
@@ -92,23 +95,13 @@ def _make_wall_force(ptc):
 
 
 def _make_custom_fields(ptc):
-    """Return the combined nucleolar-geometry Custom force, or [] if off.
-
-    Telomere confinement is no longer a soft Custom force: telomeres run on
-    a hoomd.md.manifold.Sphere via rattle integrators (see _telomere_manifold).
-    """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
     mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
-
     nucleolar_k = float(ptc.nucleolar_field_k)
-    # In scaffold mode, WCA cores of the scaffold beads handle chromatin
-    # exclusion from the nucleolar ellipsoid; no Custom force needed.
     exclusion_k = float(ptc.nucleolus_exclusion_k) if mode == "field" else 0.0
-
     if nucleolar_k <= 0.0 and exclusion_k <= 0.0:
         return []
-
-    return [custom.NuclearFields(
+    return [EllipsoidConfinement(
         center=ptc.nucleolus_center,
         axes=axes,
         nucleolar_k=nucleolar_k,
