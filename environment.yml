@@ -2,22 +2,18 @@ name: hoomd-nucleus-env
 
 channels:
   - conda-forge
-  - nvidia
 
 dependencies:
   - python=3.11
 
   # HOOMD-blue (pin: GPU build of 6.1.1; compiled against pybind11 + Eigen3).
-  - hoomd=6.1.1=*gpu*
+  - hoomd=6.1.1=*cpu*
 
   # Native plugin build chain (compile hoomd_ellipsoid against the conda HOOMD).
   - cmake>=3.18
   - cxx-compiler
   - eigen=3.4.*
   - pybind11>=2.12
-
-  # CUDA toolkit (NVCC + cudart-dev) needed to compile the plugin's GPU kernel.
-  - cuda-toolkit=12.*
 
   # Numerics + I/O.
   - gsd=4.2.*
