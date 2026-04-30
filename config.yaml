@@ -153,14 +153,9 @@ hic_plot_formats:      [pdf]
 hic_rebin:                 [10000, 20000]
 
 # Export the contact map(s) as a multi-resolution cooler (.mcool). Each
-# resolution above (native + hic_rebin) is written under resolutions/<res>.
+# resolution above (native + hic_rebin) is written under resolutions/<res>
+# and is the canonical source the plots/P(s) read back from.
 hic_export_cooler:         true
-
-# Run ICE matrix balancing (cooler.balance) on every resolution of the .mcool.
-# Implies hic_export_cooler=true (auto-enabled).
-hic_balance_ice:           true
-hic_balance_ignore_diags:  2    # diagonals to mask out before balancing
-hic_balance_min_nnz:       10   # drop bins with fewer non-zero entries
 
 # Contact probability vs. genomic separation, P(s). Computed per resolution.
 hic_compute_ps:            true

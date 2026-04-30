@@ -149,14 +149,11 @@ class Protocol:
         self.hic_plot_formats = ["png", "pdf"]
 
         # Hi-C postprocessing: multi-resolution rebinning, .mcool export,
-        # ICE balancing (cooler) and contact-probability P(s).
+        # contact-probability P(s).
         # hic_rebin holds the *target* bin sizes in bp. Each value must be a
         # multiple of the native bin_size and >= bin_size. Empty = native only.
         self.hic_rebin = []
         self.hic_export_cooler = False
-        self.hic_balance_ice = False
-        self.hic_balance_ignore_diags = 2
-        self.hic_balance_min_nnz = 10
         self.hic_compute_ps = False
 
         self._uid = 0
@@ -397,16 +394,6 @@ class Protocol:
                     f"hic_rebin entry {target} is not a multiple of bin_size {bin_size}; "
                     f"choose a target that aligns on the native bead grid."
                 )
-        if int(self.hic_balance_ignore_diags) < 0:
-            raise ValueError("hic_balance_ignore_diags must be >= 0")
-        if int(self.hic_balance_min_nnz) < 0:
-            raise ValueError("hic_balance_min_nnz must be >= 0")
-        if bool(self.hic_balance_ice) and not bool(self.hic_export_cooler):
-            warn("hic",
-                 "hic_balance_ice=true requires hic_export_cooler=true (the .cool "
-                 "file is what ICE writes weights into); enabling export_cooler.")
-            self.hic_export_cooler = True
-
         if bool(self.loops_enable):
             # Cohesin loops in S. cerevisiae have a median size of ~10 kb,
             # so a bin coarser than 4 kb cannot resolve them. Disable them
@@ -460,9 +447,6 @@ class Protocol:
             "hic_plot_formats",
             "hic_rebin",
             "hic_export_cooler",
-            "hic_balance_ice",
-            "hic_balance_ignore_diags",
-            "hic_balance_min_nnz",
             "hic_compute_ps",
         }
         payload = {

@@ -1,18 +1,23 @@
 """
 Synthetic Hi-C generation from one or many HOOMD/GSD trajectories.
 
-Fast version.
+The pipeline is intentionally linear:
 
-The default contact computation uses a sparse neighbour search (scipy.cKDTree)
-instead of all-vs-all bead distances. This is much faster when the contact
-radius is small compared with the nuclear diameter.
+    1. Accumulate gaussian contact counts at the native resolution.
+    2. Rebin the count matrix to every requested resolution.
+    3. Write all resolutions (native + rebins) into a single contacts.mcool.
+    4. For each resolution, read the matrix back from the .mcool and
+       produce the heatmap, the bins.tsv and (optionally) the P(s) plot.
 
-The contact kernel is a truncated Gaussian:
+The .mcool is therefore the canonical source of every numerical array;
+heatmaps and P(s) curves are *views* of it. There is no in-RAM source of
+truth that disagrees with what is on disk.
+
+The contact kernel is a truncated gaussian:
     K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
          = 0                         otherwise
 
-Only genomic chromatin beads contribute. The SPB is excluded by using
-n_chrom from configuration.npz.
+Only genomic chromatin beads contribute (SPB excluded via n_chrom).
 """
 
 from __future__ import annotations
@@ -183,9 +188,6 @@ def _frame_indices(n_frames: int, start: int, stop, stride: int, max_frames=None
 
     max_frames = _normalise_optional_int(max_frames)
     if max_frames is not None and len(indices) > max_frames:
-        # Deterministic uniform subsampling over the selected interval. This keeps
-        # the selected frames spread across the trajectory instead of taking only
-        # the earliest frames.
         pick = np.linspace(0, len(indices) - 1, int(max_frames), dtype=int)
         indices = [indices[int(i)] for i in pick]
 
@@ -248,6 +250,46 @@ def _resolve_algorithm(algorithm: str) -> str:
     return algorithm
 
 
+def _query_pairs(tree, radius: float) -> np.ndarray:
+    """Compatibility wrapper for scipy versions with/without output_type."""
+    try:
+        pairs = tree.query_pairs(r=float(radius), output_type="ndarray")
+    except TypeError:  # older scipy
+        pairs = np.asarray(list(tree.query_pairs(r=float(radius))), dtype=np.int64)
+    if pairs.size == 0:
+        return np.empty((0, 2), dtype=np.int64)
+    return np.asarray(pairs, dtype=np.int64).reshape((-1, 2))
+
+
+def _accumulate_frame_contacts_sparse(
+    acc: np.ndarray,
+    pos: np.ndarray,
+    contact_radius: float,
+    gaussian_sigma: float,
+    include_diagonal: bool = False,
+):
+    """Sparse contact accumulation using a spatial neighbour search."""
+    tree = cKDTree(pos)
+    pairs = _query_pairs(tree, radius=float(contact_radius))
+
+    if include_diagonal:
+        idx = np.arange(pos.shape[0])
+        acc[idx, idx] += 1.0
+
+    if len(pairs) == 0:
+        return 0
+
+    i = pairs[:, 0]
+    j = pairs[:, 1]
+    diff = pos[i] - pos[j]
+    d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
+    values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
+
+    np.add.at(acc, (i, j), values)
+    np.add.at(acc, (j, i), values)
+    return int(len(pairs))
+
+
 def _accumulate_frame_contacts_dense(
     acc: np.ndarray,
     pos: np.ndarray,
@@ -282,53 +324,6 @@ def _accumulate_frame_contacts_dense(
     return n * (n + 1) // 2
 
 
-def _query_pairs(tree, radius: float) -> np.ndarray:
-    """Compatibility wrapper for scipy versions with/without output_type."""
-    try:
-        pairs = tree.query_pairs(r=float(radius), output_type="ndarray")
-    except TypeError:  # older scipy
-        pairs = np.asarray(list(tree.query_pairs(r=float(radius))), dtype=np.int64)
-    if pairs.size == 0:
-        return np.empty((0, 2), dtype=np.int64)
-    return np.asarray(pairs, dtype=np.int64).reshape((-1, 2))
-
-
-def _accumulate_frame_contacts_sparse(
-    acc: np.ndarray,
-    pos: np.ndarray,
-    contact_radius: float,
-    gaussian_sigma: float,
-    include_diagonal: bool = False,
-):
-    """Sparse contact accumulation using a spatial neighbour search.
-
-    This computes only bead pairs within contact_radius. It is typically much
-    faster than dense accumulation for yeast-scale nuclei because most bead
-    pairs are farther apart than the contact cutoff.
-    """
-    tree = cKDTree(pos)
-    pairs = _query_pairs(tree, radius=float(contact_radius))
-
-    if include_diagonal:
-        idx = np.arange(pos.shape[0])
-        acc[idx, idx] += 1.0
-
-    if len(pairs) == 0:
-        return 0
-
-    i = pairs[:, 0]
-    j = pairs[:, 1]
-    diff = pos[i] - pos[j]
-    d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
-    values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
-
-    # np.add.at is robust to repeated indices and keeps the implementation
-    # simple. query_pairs returns unique i<j pairs, so repeats are uncommon.
-    np.add.at(acc, (i, j), values)
-    np.add.at(acc, (j, i), values)
-    return int(len(pairs))
-
-
 def _accumulate_frame_contacts(
     acc: np.ndarray,
     pos: np.ndarray,
@@ -356,7 +351,269 @@ def _accumulate_frame_contacts(
 
 
 # ---------------------------------------------------------------------------
-# Plotting
+# Rebinning
+# ---------------------------------------------------------------------------
+
+def _rebin_mapping(l_poly: np.ndarray, factor: int):
+    """Build the per-bead old->new index mapping and the new l_poly."""
+    l_poly = np.asarray(l_poly, dtype=np.int64)
+    new_l_poly = ((l_poly + factor - 1) // factor).astype(np.int32)
+    n_old = int(l_poly.sum())
+    mapping = np.empty(n_old, dtype=np.int64)
+    new_off = 0
+    old_off = 0
+    for n_old_c, n_new_c in zip(l_poly.tolist(), new_l_poly.tolist()):
+        mapping[old_off:old_off + n_old_c] = (np.arange(n_old_c) // factor) + new_off
+        old_off += int(n_old_c)
+        new_off += int(n_new_c)
+    return mapping, new_l_poly
+
+
+def _rebin_matrix(matrix: np.ndarray, l_poly: np.ndarray, factor: int):
+    """Aggregate a square contact matrix by groups of `factor` beads per chrom."""
+    if int(factor) == 1:
+        return np.asarray(matrix).copy(), np.asarray(l_poly, dtype=np.int32).copy()
+
+    mapping, new_l_poly = _rebin_mapping(l_poly, int(factor))
+    n_old = int(matrix.shape[0])
+    n_new = int(new_l_poly.sum())
+    if n_old != mapping.size:
+        raise ValueError(
+            f"matrix size {n_old} does not match l_poly sum {mapping.size}"
+        )
+
+    if _HAS_SCIPY_SPARSE:
+        ind = _scipy_sparse.csr_matrix(
+            (np.ones(n_old, dtype=np.float64), (np.arange(n_old), mapping)),
+            shape=(n_old, n_new),
+        )
+        product = ind.T @ _scipy_sparse.csr_matrix(matrix.astype(np.float64, copy=False)) @ ind
+        new_matrix = np.asarray(product.todense(), dtype=matrix.dtype)
+    else:
+        row_agg = np.zeros((n_new, n_old), dtype=np.float64)
+        np.add.at(row_agg, mapping, matrix.astype(np.float64, copy=False))
+        col_agg_T = np.zeros((n_new, n_new), dtype=np.float64)
+        np.add.at(col_agg_T, mapping, row_agg.T)
+        new_matrix = np.asarray(col_agg_T.T, dtype=matrix.dtype)
+
+    return new_matrix, new_l_poly
+
+
+def _rebin_chr_id(chr_id: np.ndarray, mapping: np.ndarray, n_new: int) -> np.ndarray:
+    out = np.full(n_new, -1, dtype=np.int32)
+    for old_idx, new_idx in enumerate(mapping):
+        if out[int(new_idx)] < 0:
+            out[int(new_idx)] = int(chr_id[old_idx])
+    return out
+
+
+def _rebin_typeid(typeid: np.ndarray, mapping: np.ndarray, n_new: int) -> np.ndarray:
+    n_types = int(typeid.max()) + 1 if typeid.size else 1
+    counts = np.zeros((n_new, n_types), dtype=np.int32)
+    for old_idx, new_idx in enumerate(mapping):
+        counts[int(new_idx), int(typeid[old_idx])] += 1
+    return counts.argmax(axis=1).astype(np.int32)
+
+
+def _build_resolution_dicts(
+    contact_sum_native: np.ndarray,
+    l_poly: np.ndarray,
+    chr_id: np.ndarray,
+    typeid: np.ndarray,
+    bin_size: int,
+    rebin_targets: list[int],
+):
+    """Return per-resolution dicts of (counts, l_poly, chr_id, typeid).
+
+    The native resolution is always present. Each rebin target must already
+    have been validated as a multiple of bin_size.
+    """
+    resolutions = sorted({int(bin_size), *(int(t) for t in rebin_targets)})
+
+    counts_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(contact_sum_native)}
+    l_poly_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(l_poly, dtype=np.int32)}
+    chr_id_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(chr_id, dtype=np.int32)}
+    typeid_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(typeid, dtype=np.int32)}
+
+    for res in resolutions:
+        if int(res) == int(bin_size):
+            continue
+        factor = int(res) // int(bin_size)
+        mapping, new_l_poly = _rebin_mapping(l_poly, factor)
+        new_counts, _ = _rebin_matrix(contact_sum_native, l_poly, factor)
+        counts_by_res[int(res)] = new_counts
+        l_poly_by_res[int(res)] = new_l_poly
+        chr_id_by_res[int(res)] = _rebin_chr_id(chr_id, mapping, int(new_l_poly.sum()))
+        typeid_by_res[int(res)] = _rebin_typeid(typeid, mapping, int(new_l_poly.sum()))
+
+    return resolutions, counts_by_res, l_poly_by_res, chr_id_by_res, typeid_by_res
+
+
+# ---------------------------------------------------------------------------
+# Cooler I/O
+# ---------------------------------------------------------------------------
+
+def _build_bins_dataframe(l_poly: np.ndarray, bin_size: int):
+    if not _HAS_PANDAS:
+        raise RuntimeError("cooler export requires pandas (pip install pandas)")
+    rows_chrom = []
+    rows_start = []
+    rows_end = []
+    for c, n_raw in enumerate(np.asarray(l_poly, dtype=np.int64).tolist()):
+        n = int(n_raw)
+        chr_name = f"chr{_CHR_NAMES[c]}"
+        chr_len = int(gn.CHR_LENGTHS_BP[c])
+        for i in range(n):
+            start = i * int(bin_size)
+            end = min(start + int(bin_size), chr_len)
+            rows_chrom.append(chr_name)
+            rows_start.append(start)
+            rows_end.append(end)
+    return _pd.DataFrame({
+        "chrom": rows_chrom,
+        "start": np.asarray(rows_start, dtype=np.int64),
+        "end": np.asarray(rows_end, dtype=np.int64),
+    })
+
+
+def _matrix_to_pixels_dataframe(matrix: np.ndarray):
+    """Upper-triangle pixel table for cooler. Zero entries are dropped."""
+    if not _HAS_PANDAS:
+        raise RuntimeError("cooler export requires pandas (pip install pandas)")
+    iu, ju = np.triu_indices_from(matrix, k=0)
+    vals = np.asarray(matrix, dtype=np.float64)[iu, ju]
+    nz = vals > 0.0
+    return _pd.DataFrame({
+        "bin1_id": iu[nz].astype(np.int64),
+        "bin2_id": ju[nz].astype(np.int64),
+        "count": vals[nz].astype(np.float64),
+    })
+
+
+def _export_mcool(
+    counts_by_res: dict[int, np.ndarray],
+    l_poly_by_res: dict[int, np.ndarray],
+    out_path: str,
+):
+    """Write each resolution as a cooler under resolutions/<res>.
+
+    The pixel `count` column is float (gaussian-weighted sums), not int.
+    """
+    if not _HAS_COOLER:
+        raise RuntimeError(
+            "hic_export_cooler=true requires the 'cooler' package "
+            "(pip install cooler)"
+        )
+    if not _HAS_PANDAS:
+        raise RuntimeError("cooler export requires pandas (pip install pandas)")
+
+    if os.path.exists(out_path):
+        os.remove(out_path)
+
+    written = []
+    for i, res in enumerate(sorted(counts_by_res.keys())):
+        bins = _build_bins_dataframe(l_poly_by_res[res], int(res))
+        pixels = _matrix_to_pixels_dataframe(counts_by_res[res])
+        uri = f"{out_path}::resolutions/{int(res)}"
+        _cooler.create_cooler(
+            uri,
+            bins=bins,
+            pixels=pixels,
+            dtypes={"count": "float64"},
+            ordered=True,
+            assembly="sacCer3",
+            mode="w" if i == 0 else "a",
+        )
+        written.append((int(res), uri))
+    return written
+
+
+def _load_counts_from_mcool(mcool_path: str, resolution: int):
+    """Read a dense symmetric count matrix and the l_poly back from a cooler.
+
+    Returns (matrix_float64, l_poly_int32). Values are the raw counts written
+    by `_export_mcool` (no balancing applied; balance=False).
+    """
+    if not _HAS_COOLER:
+        raise RuntimeError("reading from a .mcool requires the 'cooler' package")
+    uri = f"{mcool_path}::resolutions/{int(resolution)}"
+    c = _cooler.Cooler(uri)
+    matrix = np.asarray(c.matrix(balance=False, sparse=False)[:], dtype=np.float64)
+    bins = c.bins()[:]
+    # bins.chrom can be a categorical; group by chromosome to recover l_poly.
+    chrom = np.asarray(bins["chrom"].astype(str))
+    _, first_index, counts = np.unique(chrom, return_index=True, return_counts=True)
+    order = np.argsort(first_index)
+    l_poly = counts[order].astype(np.int32)
+    return matrix, l_poly
+
+
+# ---------------------------------------------------------------------------
+# P(s)
+# ---------------------------------------------------------------------------
+
+def _compute_ps(matrix: np.ndarray, l_poly: np.ndarray, bin_size: int):
+    """Mean intra-chromosomal contact value vs. genomic separation."""
+    M = np.asarray(matrix, dtype=np.float64)
+    l_poly = np.asarray(l_poly, dtype=np.int64)
+    if int(l_poly.sum()) != M.shape[0]:
+        raise ValueError("matrix size and l_poly sum disagree in P(s)")
+
+    max_n = int(l_poly.max()) if l_poly.size else 0
+    counts = np.zeros(max_n, dtype=np.float64)
+    pairs = np.zeros(max_n, dtype=np.int64)
+
+    offset = 0
+    for n_raw in l_poly.tolist():
+        n = int(n_raw)
+        block = M[offset:offset + n, offset:offset + n]
+        for s in range(0, n):
+            diag = np.diagonal(block, offset=s)
+            counts[s] += float(diag.sum())
+            pairs[s] += int(diag.size)
+        offset += n
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        P = np.where(pairs > 0, counts / np.maximum(pairs, 1), np.nan)
+    s_bp = np.arange(max_n, dtype=np.int64) * int(bin_size)
+    return s_bp, P, pairs
+
+
+def _plot_ps(
+    s_bp: np.ndarray,
+    P: np.ndarray,
+    out_prefix: str,
+    *,
+    bin_size: int,
+    n_trajectories: int,
+    n_frames: int,
+    formats: Iterable[str] = ("png", "pdf"),
+    dpi: int = 300,
+) -> list[str]:
+    fig, ax = plt.subplots(figsize=(6.0, 5.0), constrained_layout=True)
+    s_kb = np.asarray(s_bp, dtype=np.float64) / 1000.0
+    mask = (s_kb > 0) & np.isfinite(P) & (P > 0)
+    if mask.any():
+        ax.loglog(s_kb[mask], P[mask], lw=1.4, color="#b35c00")
+    ax.set_xlabel("Genomic separation s (kb)")
+    ax.set_ylabel("Mean contact value P(s)")
+    ax.set_title(
+        f"P(s) | {n_trajectories} trajectories | {n_frames} frames | {bin_size} bp/bead"
+    )
+    ax.grid(True, which="both", alpha=0.3)
+
+    paths = []
+    for fmt in formats:
+        fmt_clean = str(fmt).lower().lstrip(".")
+        path = f"{out_prefix}.{fmt_clean}"
+        fig.savefig(path, dpi=int(dpi), bbox_inches="tight")
+        paths.append(path)
+    plt.close(fig)
+    return paths
+
+
+# ---------------------------------------------------------------------------
+# Heatmap plotting
 # ---------------------------------------------------------------------------
 
 def _robust_display_transform(matrix: np.ndarray, normalize: str):
@@ -457,284 +714,7 @@ def plot_hic_map(
     return plot_paths
 
 
-# ---------------------------------------------------------------------------
-# Rebinning, P(s), cooler / .mcool export, ICE balancing
-# ---------------------------------------------------------------------------
-
-def _rebin_factor(bin_size: int, target_bin_size: int) -> int:
-    bin_size = int(bin_size)
-    target = int(target_bin_size)
-    if target < bin_size or target % bin_size != 0:
-        raise ValueError(
-            f"target bin size {target} must be >= bin_size {bin_size} and a multiple of it"
-        )
-    return target // bin_size
-
-
-def _rebin_mapping(l_poly: np.ndarray, factor: int):
-    """Build the per-bead old->new index mapping and the new l_poly."""
-    l_poly = np.asarray(l_poly, dtype=np.int64)
-    new_l_poly = ((l_poly + factor - 1) // factor).astype(np.int32)
-    n_old = int(l_poly.sum())
-    mapping = np.empty(n_old, dtype=np.int64)
-    new_off = 0
-    old_off = 0
-    for n_old_c, n_new_c in zip(l_poly.tolist(), new_l_poly.tolist()):
-        mapping[old_off:old_off + n_old_c] = (np.arange(n_old_c) // factor) + new_off
-        old_off += int(n_old_c)
-        new_off += int(n_new_c)
-    return mapping, new_l_poly
-
-
-def _rebin_matrix(matrix: np.ndarray, l_poly: np.ndarray, factor: int):
-    """Aggregate a square contact matrix by groups of `factor` beads per chrom.
-
-    Returns the rebinned dense matrix and the new l_poly array. factor==1 is
-    a no-op (returns a fresh copy / typed array).
-    """
-    if int(factor) == 1:
-        return np.asarray(matrix).copy(), np.asarray(l_poly, dtype=np.int32).copy()
-
-    mapping, new_l_poly = _rebin_mapping(l_poly, int(factor))
-    n_old = int(matrix.shape[0])
-    n_new = int(new_l_poly.sum())
-    if n_old != mapping.size:
-        raise ValueError(
-            f"matrix size {n_old} does not match l_poly sum {mapping.size}"
-        )
-
-    if _HAS_SCIPY_SPARSE:
-        ind = _scipy_sparse.csr_matrix(
-            (np.ones(n_old, dtype=np.float64), (np.arange(n_old), mapping)),
-            shape=(n_old, n_new),
-        )
-        product = ind.T @ _scipy_sparse.csr_matrix(matrix.astype(np.float64, copy=False)) @ ind
-        new_matrix = np.asarray(product.todense(), dtype=matrix.dtype)
-    else:
-        # Two-step add.at fallback (no scipy.sparse available).
-        row_agg = np.zeros((n_new, n_old), dtype=np.float64)
-        np.add.at(row_agg, mapping, matrix.astype(np.float64, copy=False))
-        col_agg_T = np.zeros((n_new, n_new), dtype=np.float64)
-        np.add.at(col_agg_T, mapping, row_agg.T)
-        new_matrix = np.asarray(col_agg_T.T, dtype=matrix.dtype)
-
-    return new_matrix, new_l_poly
-
-
-def _rebin_chr_id(chr_id: np.ndarray, mapping: np.ndarray, n_new: int) -> np.ndarray:
-    """Reduce per-bead chr_id under the rebin mapping (first wins)."""
-    out = np.full(n_new, -1, dtype=np.int32)
-    for old_idx, new_idx in enumerate(mapping):
-        if out[int(new_idx)] < 0:
-            out[int(new_idx)] = int(chr_id[old_idx])
-    return out
-
-
-def _rebin_typeid(typeid: np.ndarray, mapping: np.ndarray, n_new: int) -> np.ndarray:
-    """Aggregate per-bead typeid by majority vote within each new bin."""
-    n_types = int(typeid.max()) + 1 if typeid.size else 1
-    counts = np.zeros((n_new, n_types), dtype=np.int32)
-    for old_idx, new_idx in enumerate(mapping):
-        counts[int(new_idx), int(typeid[old_idx])] += 1
-    return counts.argmax(axis=1).astype(np.int32)
-
-
-def _compute_ps(matrix: np.ndarray, l_poly: np.ndarray, bin_size: int):
-    """Mean intra-chromosomal contact value as a function of genomic separation.
-
-    Returns
-    -------
-    s_bp   : (S,) int64    separation in base pairs (s = k * bin_size)
-    P      : (S,) float64  mean contact value at separation k (NaN if no pair)
-    pairs  : (S,) int64    number of bead pairs entering each separation
-    """
-    M = np.asarray(matrix, dtype=np.float64)
-    l_poly = np.asarray(l_poly, dtype=np.int64)
-    if int(l_poly.sum()) != M.shape[0]:
-        raise ValueError("matrix size and l_poly sum disagree in P(s)")
-
-    max_n = int(l_poly.max()) if l_poly.size else 0
-    counts = np.zeros(max_n, dtype=np.float64)
-    pairs = np.zeros(max_n, dtype=np.int64)
-
-    offset = 0
-    for n_raw in l_poly.tolist():
-        n = int(n_raw)
-        block = M[offset:offset + n, offset:offset + n]
-        for s in range(0, n):
-            diag = np.diagonal(block, offset=s)
-            counts[s] += float(diag.sum())
-            pairs[s] += int(diag.size)
-        offset += n
-
-    with np.errstate(invalid="ignore", divide="ignore"):
-        P = np.where(pairs > 0, counts / np.maximum(pairs, 1), np.nan)
-    s_bp = np.arange(max_n, dtype=np.int64) * int(bin_size)
-    return s_bp, P, pairs
-
-
-def _plot_ps(
-    s_bp: np.ndarray,
-    P: np.ndarray,
-    out_prefix: str,
-    *,
-    bin_size: int,
-    n_trajectories: int,
-    n_frames: int,
-    formats: Iterable[str] = ("png", "pdf"),
-    dpi: int = 300,
-) -> list[str]:
-    fig, ax = plt.subplots(figsize=(6.0, 5.0), constrained_layout=True)
-    s_kb = np.asarray(s_bp, dtype=np.float64) / 1000.0
-    mask = (s_kb > 0) & np.isfinite(P) & (P > 0)
-    if mask.any():
-        ax.loglog(s_kb[mask], P[mask], lw=1.4, color="#b35c00")
-    ax.set_xlabel("Genomic separation s (kb)")
-    ax.set_ylabel("Mean contact value P(s)")
-    ax.set_title(
-        f"P(s) | {n_trajectories} trajectories | {n_frames} frames | {bin_size} bp/bead"
-    )
-    ax.grid(True, which="both", alpha=0.3)
-
-    paths = []
-    for fmt in formats:
-        fmt_clean = str(fmt).lower().lstrip(".")
-        path = f"{out_prefix}.{fmt_clean}"
-        fig.savefig(path, dpi=int(dpi), bbox_inches="tight")
-        paths.append(path)
-    plt.close(fig)
-    return paths
-
-
-def _build_bins_dataframe(l_poly: np.ndarray, bin_size: int):
-    """Build a cooler-compatible bins DataFrame (chrom, start, end)."""
-    if not _HAS_PANDAS:
-        raise RuntimeError("cooler export requires pandas (pip install pandas)")
-    rows_chrom = []
-    rows_start = []
-    rows_end = []
-    for c, n_raw in enumerate(np.asarray(l_poly, dtype=np.int64).tolist()):
-        n = int(n_raw)
-        chr_name = f"chr{_CHR_NAMES[c]}"
-        chr_len = int(gn.CHR_LENGTHS_BP[c])
-        for i in range(n):
-            start = i * int(bin_size)
-            end = min(start + int(bin_size), chr_len)
-            rows_chrom.append(chr_name)
-            rows_start.append(start)
-            rows_end.append(end)
-    return _pd.DataFrame({
-        "chrom": rows_chrom,
-        "start": np.asarray(rows_start, dtype=np.int64),
-        "end": np.asarray(rows_end, dtype=np.int64),
-    })
-
-
-def _matrix_to_pixels_dataframe(matrix: np.ndarray):
-    """Convert a dense symmetric matrix into a cooler pixels DataFrame.
-
-    Only the upper triangle (k>=0) is emitted, following cooler convention.
-    Zero entries are dropped to keep the cool file compact.
-    """
-    if not _HAS_PANDAS:
-        raise RuntimeError("cooler export requires pandas (pip install pandas)")
-    iu, ju = np.triu_indices_from(matrix, k=0)
-    vals = np.asarray(matrix, dtype=np.float64)[iu, ju]
-    nz = vals > 0.0
-    return _pd.DataFrame({
-        "bin1_id": iu[nz].astype(np.int64),
-        "bin2_id": ju[nz].astype(np.int64),
-        "count": vals[nz].astype(np.float64),
-    })
-
-
-def _export_mcool(
-    matrices_by_resolution: dict,
-    l_poly_by_resolution: dict,
-    out_path: str,
-):
-    """Write each (resolution, matrix) entry as a cooler under resolutions/<res>."""
-    if not _HAS_COOLER:
-        raise RuntimeError(
-            "hic_export_cooler=true requires the 'cooler' package "
-            "(pip install cooler)"
-        )
-    if not _HAS_PANDAS:
-        raise RuntimeError("cooler export requires pandas (pip install pandas)")
-
-    # Remove any pre-existing file so create_cooler does not pick up leftover
-    # groups from an older run. We then write the first resolution in mode 'w'
-    # and append the rest in mode 'a' (cooler.create_cooler defaults to 'w',
-    # which truncates the whole file and would silently drop earlier groups).
-    if os.path.exists(out_path):
-        os.remove(out_path)
-
-    written = []
-    for i, res in enumerate(sorted(matrices_by_resolution.keys())):
-        matrix = matrices_by_resolution[res]
-        l_poly = l_poly_by_resolution[res]
-        bins = _build_bins_dataframe(l_poly, int(res))
-        pixels = _matrix_to_pixels_dataframe(matrix)
-        uri = f"{out_path}::resolutions/{int(res)}"
-        _cooler.create_cooler(
-            uri,
-            bins=bins,
-            pixels=pixels,
-            dtypes={"count": "float64"},
-            ordered=True,
-            assembly="sacCer3",
-            mode="w" if i == 0 else "a",
-        )
-        written.append((int(res), uri))
-    return written
-
-
-def _balance_mcool(
-    out_path: str,
-    resolutions: Iterable[int],
-    *,
-    ignore_diags: int = 2,
-    min_nnz: int = 10,
-):
-    """Run ICE on each resolution of a multi-resolution cooler in-place."""
-    if not _HAS_COOLER:
-        raise RuntimeError("hic_balance_ice=true requires the 'cooler' package")
-    # cooler 0.10 exposes balance_cooler at top level; older releases live under
-    # cooler.balance. Resolve once and fall back gracefully.
-    balance_cooler = getattr(_cooler, "balance_cooler", None)
-    if balance_cooler is None:
-        try:
-            from cooler.balance import balance_cooler  # type: ignore[no-redef]
-        except Exception as exc:  # pragma: no cover
-            raise RuntimeError(
-                f"could not locate balance_cooler in installed cooler "
-                f"(version {getattr(_cooler, '__version__', '?')}): {exc!s}"
-            )
-
-    stats_by_res = {}
-    for res in sorted(int(r) for r in resolutions):
-        uri = f"{out_path}::resolutions/{int(res)}"
-        c = _cooler.Cooler(uri)
-        try:
-            weights, stats = balance_cooler(
-                c,
-                ignore_diags=int(ignore_diags),
-                min_nnz=int(min_nnz),
-                store=True,
-            )
-            stats_by_res[int(res)] = {
-                "converged": bool(stats.get("converged", False)),
-                "n_iterations": int(stats.get("iternum", -1)),
-                "tol": float(stats.get("tol", float("nan"))),
-            }
-        except Exception as exc:
-            print(f"[hic] ICE balancing failed at {res} bp: {exc!s}")
-            stats_by_res[int(res)] = {"error": str(exc)}
-    return stats_by_res
-
-
 def _resolution_label(bin_size: int) -> str:
-    """Human-readable suffix for a bin size in bp (e.g. 5000 -> '5kb')."""
     bs = int(bin_size)
     if bs >= 1_000_000 and bs % 1_000_000 == 0:
         return f"{bs // 1_000_000}mb"
@@ -743,47 +723,9 @@ def _resolution_label(bin_size: int) -> str:
     return f"{bs}bp"
 
 
-def _save_map_outputs(
-    *,
-    matrix: np.ndarray,
-    l_poly: np.ndarray,
-    chr_id: np.ndarray,
-    typeid: np.ndarray,
-    bin_size: int,
-    hic_dir: str,
-    plot_enable: bool,
-    plot_dpi: int,
-    plot_formats: Iterable[str],
-    normalize: str,
-    n_trajectories: int,
-    n_frames: int,
-):
-    """Persist one resolution as map_<res>_bins.tsv + map_<res>.{png,pdf}.
-
-    Numerical arrays are not written as .npz: the cool/.mcool file is the
-    canonical source of contact data; the .tsv only carries bin coordinates.
-    """
-    suffix = _resolution_label(int(bin_size))
-    bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
-    plot_prefix = os.path.join(hic_dir, f"map_{suffix}")
-
-    _write_bins_tsv(bins_path, chr_id=chr_id, typeid=typeid, bin_size=int(bin_size))
-
-    plot_paths = []
-    if plot_enable:
-        plot_paths = plot_hic_map(
-            matrix=matrix,
-            l_poly=l_poly,
-            out_prefix=plot_prefix,
-            normalize=normalize,
-            n_trajectories=int(n_trajectories),
-            n_frames=int(n_frames),
-            bin_size=int(bin_size),
-            dpi=int(plot_dpi),
-            formats=plot_formats,
-        )
-    return bins_path, plot_paths
-
+# ---------------------------------------------------------------------------
+# README
+# ---------------------------------------------------------------------------
 
 _README_TEMPLATE = """\
 # Synthetic Hi-C output ({prefix})
@@ -794,25 +736,23 @@ Generated by nucleus.hic from {n_trajectories} trajectory file(s),
 Layout (flat — every artefact lives directly in this directory)
 ---------------------------------------------------------------
   metadata.json          full configuration + run info (paths, frame indices,
-                         contact-kernel parameters, balance stats, ...)
+                         contact-kernel parameters, ...)
   README.txt             this file
+
+  contacts.mcool         multi-resolution cooler with raw gaussian counts
+                         under resolutions/<res>. Canonical source of every
+                         contact matrix — heatmaps and P(s) plots are read
+                         back from here, never from in-memory copies.
 
   map_<res>_bins.tsv     genomic interval covered by each bin at <res>
   map_<res>.png / .pdf   chromosome-annotated heatmap at <res>
+                         (when hic_plot_enable = true)
 
-  ps_<res>.png / .pdf    contact probability P(s) at <res>, log-log plot
-                         (only when hic_compute_ps = true)
-
-  contacts.mcool         multi-resolution cooler with raw counts under
-                         resolutions/<res>; ICE weights stored in-place when
-                         hic_balance_ice = true. This is the canonical source
-                         of every numerical array — no .npz duplicates.
-  balance_stats.json     ICE convergence / iterations per resolution
-                         (only when hic_balance_ice = true)
+  ps_<res>.png / .pdf    contact probability P(s) at <res>, log-log
+                         (when hic_compute_ps = true)
 
 Resolutions in this run: {resolutions}
 Rebinning targets requested via hic_rebin: {rebin_targets}
-ICE balancing applied: {balanced}
 """
 
 
@@ -823,7 +763,6 @@ def _write_readme(
     native_bp: int,
     resolutions: list,
     rebin_targets: list,
-    balanced: bool,
     n_trajectories: int,
     n_frames: int,
 ):
@@ -835,7 +774,6 @@ def _write_readme(
         native_label=_resolution_label(int(native_bp)),
         resolutions=[int(r) for r in resolutions],
         rebin_targets=[int(r) for r in rebin_targets],
-        balanced="yes" if balanced else "no",
     )
     path = os.path.join(hic_dir, "README.txt")
     with open(path, "w") as f:
@@ -870,11 +808,20 @@ def make_hic_map_from_trajectories(
     max_frames_per_trajectory=None,
     rebin: Iterable[int] | None = None,
     export_cooler: bool = False,
-    balance_ice: bool = False,
-    balance_ignore_diags: int = 2,
-    balance_min_nnz: int = 10,
     compute_ps: bool = False,
 ):
+    """Build a synthetic Hi-C from one or more trajectories.
+
+    Pipeline:
+        1. accumulate gaussian counts at the native resolution
+        2. rebin to every requested resolution
+        3. write contacts.mcool (all resolutions)
+        4. for each resolution: load matrix from .mcool, write bins.tsv,
+           plot heatmap, optionally compute and plot P(s)
+
+    Step 4 falls back to the in-RAM matrix when export_cooler is False or
+    when cooler/pandas are missing.
+    """
     if not trajectory_paths:
         raise ValueError("trajectory_paths is empty")
 
@@ -905,11 +852,23 @@ def make_hic_map_from_trajectories(
     if int(l_poly.sum()) != n_chrom:
         raise ValueError(f"Inconsistent metadata: sum(l_poly)={int(l_poly.sum())}, n_chrom={n_chrom}")
 
+    rebin_targets = sorted({int(x) for x in (rebin or [])})
+    for target in rebin_targets:
+        if target < int(bin_size) or target % int(bin_size) != 0:
+            raise ValueError(
+                f"rebin target {target} bp must be a multiple of bin_size {bin_size} bp "
+                f"and >= bin_size"
+            )
+
+    hic_dir = os.path.join(outdir, str(output_prefix))
+    os.makedirs(hic_dir, exist_ok=True)
+
+    # ----- Phase 1: accumulate native-resolution contacts -------------------
     contact_sum = np.zeros((n_chrom, n_chrom), dtype=np.float64)
     total_frames = 0
     total_pairs = 0
-    frames_per_trajectory = []
-    selected_frame_indices = []
+    frames_per_trajectory: list[int] = []
+    selected_frame_indices: list[list[int]] = []
 
     print(
         f"[hic] building aggregated gaussian Hi-C from {len(trajectory_paths)} trajectory file(s), "
@@ -980,89 +939,18 @@ def make_hic_map_from_trajectories(
         ignore_neighbors=int(ignore_neighbors),
     )
 
-    if normalize == "probability":
-        matrix = contact_sum.astype(np.float32, copy=False) / float(total_frames)
-    else:
-        matrix = contact_sum
+    # ----- Phase 2: rebin to every requested resolution ---------------------
+    resolutions, counts_by_res, l_poly_by_res, chr_id_by_res, typeid_by_res = _build_resolution_dicts(
+        contact_sum_native=contact_sum,
+        l_poly=l_poly,
+        chr_id=chr_id,
+        typeid=typeid,
+        bin_size=int(bin_size),
+        rebin_targets=rebin_targets,
+    )
 
-    # All Hi-C artefacts live in a single flat <outdir>/<output_prefix>/ dir.
-    # Numerical arrays are NOT duplicated as .npz files: the .mcool is the
-    # canonical store of every resolution's contact matrix (and ICE weights).
-    #
-    #   <outdir>/<output_prefix>/
-    #     metadata.json          run info and paths
-    #     README.txt             human-readable description
-    #     map_<res>_bins.tsv     bin coordinates per resolution
-    #     map_<res>.png/.pdf     heatmap per resolution
-    #     ps_<res>.png/.pdf      P(s) plot per resolution (if requested)
-    #     contacts.mcool         multi-resolution cooler (if requested)
-    #     balance_stats.json     ICE stats (if requested)
-    hic_dir = os.path.join(outdir, str(output_prefix))
-    os.makedirs(hic_dir, exist_ok=True)
-
-    # ----- Validate rebin targets (also enforced upstream by Protocol) -------
-    rebin_targets = sorted({int(x) for x in (rebin or [])})
-    for target in rebin_targets:
-        if target < int(bin_size) or target % int(bin_size) != 0:
-            raise ValueError(
-                f"rebin target {target} bp must be a multiple of bin_size {bin_size} bp "
-                f"and >= bin_size"
-            )
-
-    # Native + rebinned resolutions, deduplicated and sorted.
-    resolutions = sorted({int(bin_size), *(int(t) for t in rebin_targets)})
-
-    # ----- Compute every resolution (rebin matrix + contact_sum together) ----
-    matrices_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(matrix)}
-    contact_sum_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(contact_sum)}
-    l_poly_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(l_poly, dtype=np.int32)}
-    chr_id_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(chr_id, dtype=np.int32)}
-    typeid_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(typeid, dtype=np.int32)}
-
-    for res in resolutions:
-        if int(res) == int(bin_size):
-            continue
-        factor = int(res) // int(bin_size)
-        mapping, new_l_poly = _rebin_mapping(l_poly, factor)
-        new_matrix, _ = _rebin_matrix(matrix, l_poly, factor)
-        new_csum, _ = _rebin_matrix(contact_sum, l_poly, factor)
-        matrices_by_res[int(res)] = new_matrix
-        contact_sum_by_res[int(res)] = new_csum
-        l_poly_by_res[int(res)] = new_l_poly
-        chr_id_by_res[int(res)] = _rebin_chr_id(chr_id, mapping, int(new_l_poly.sum()))
-        typeid_by_res[int(res)] = _rebin_typeid(typeid, mapping, int(new_l_poly.sum()))
-
-    # ----- Persist binned maps: bins.tsv + heatmap (no .npz) -----------------
-    map_outputs: list[dict] = []
-    for res in resolutions:
-        bins_r, plots_r = _save_map_outputs(
-            matrix=matrices_by_res[int(res)],
-            l_poly=l_poly_by_res[int(res)],
-            chr_id=chr_id_by_res[int(res)],
-            typeid=typeid_by_res[int(res)],
-            bin_size=int(res),
-            hic_dir=hic_dir,
-            plot_enable=bool(plot_enable),
-            plot_dpi=int(plot_dpi),
-            plot_formats=plot_formats,
-            normalize=normalize,
-            n_trajectories=len(trajectory_paths),
-            n_frames=total_frames,
-        )
-        tag = "native" if int(res) == int(bin_size) else "rebin"
-        print(f"[hic] {tag:<6} @ {int(res):>7} bp -> {os.path.relpath(bins_r, hic_dir)}")
-        for p in plots_r:
-            print(f"[hic]                   {os.path.relpath(p, hic_dir)}")
-        map_outputs.append({
-            "bin_size": int(res),
-            "kind": tag,
-            "bins_path": os.path.abspath(bins_r),
-            "plot_paths": [os.path.abspath(p) for p in plots_r],
-        })
-
-    # ----- Multi-resolution cooler: contacts.mcool (flat) --------------------
-    mcool_path = None
-    balance_stats = None
+    # ----- Phase 3: write contacts.mcool (canonical store) ------------------
+    mcool_path: str | None = None
     if bool(export_cooler):
         if not _HAS_COOLER:
             print("[hic] hic_export_cooler=true but the 'cooler' package is not "
@@ -1071,36 +959,71 @@ def make_hic_map_from_trajectories(
             print("[hic] hic_export_cooler=true requires pandas; skipping mcool export.")
         else:
             mcool_path = os.path.join(hic_dir, "contacts.mcool")
-            # Cool files store raw counts (so balancing is meaningful).
             written = _export_mcool(
-                matrices_by_resolution={r: contact_sum_by_res[r] for r in resolutions},
-                l_poly_by_resolution={r: l_poly_by_res[r] for r in resolutions},
+                counts_by_res=counts_by_res,
+                l_poly_by_res=l_poly_by_res,
                 out_path=mcool_path,
             )
-            for res, uri in written:
+            for res, _uri in written:
                 print(f"[hic] wrote contacts.mcool::resolutions/{res}")
 
-            if bool(balance_ice):
-                balance_stats = _balance_mcool(
-                    out_path=mcool_path,
-                    resolutions=[r for r, _ in written],
-                    ignore_diags=int(balance_ignore_diags),
-                    min_nnz=int(balance_min_nnz),
-                )
-                for res, st in balance_stats.items():
-                    print(f"[hic] ICE @ {res:>7} bp -> {st}")
-                stats_path = os.path.join(hic_dir, "balance_stats.json")
-                with open(stats_path, "w") as f:
-                    json.dump({str(k): v for k, v in balance_stats.items()}, f, indent=2)
-
-    # ----- Contact probability P(s): plot only (no .npz) ---------------------
+    # ----- Phase 4: bins.tsv + heatmap (+ P(s)) per resolution --------------
+    # Source the count matrix from the .mcool when present so the on-disk
+    # archive is the ground truth. Fall back to the in-RAM rebinned matrix
+    # only when no .mcool was written.
+    map_outputs: list[dict] = []
     ps_outputs: list[dict] = []
-    if bool(compute_ps):
-        for res in resolutions:
-            s_bp, P, pairs_per_s = _compute_ps(
-                matrices_by_res[res], l_poly_by_res[res], int(res)
+
+    for res in resolutions:
+        if mcool_path is not None:
+            counts, l_poly_r = _load_counts_from_mcool(mcool_path, int(res))
+            source = "mcool"
+        else:
+            counts = np.asarray(counts_by_res[int(res)], dtype=np.float64)
+            l_poly_r = np.asarray(l_poly_by_res[int(res)], dtype=np.int32)
+            source = "ram"
+
+        chr_id_r = chr_id_by_res[int(res)]
+        typeid_r = typeid_by_res[int(res)]
+
+        if str(normalize).lower() == "probability":
+            display_matrix = counts / max(int(total_frames), 1)
+        else:
+            display_matrix = counts
+
+        suffix = _resolution_label(int(res))
+        bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
+        _write_bins_tsv(bins_path, chr_id=chr_id_r, typeid=typeid_r, bin_size=int(res))
+
+        plot_paths: list[str] = []
+        if bool(plot_enable):
+            plot_paths = plot_hic_map(
+                matrix=display_matrix,
+                l_poly=l_poly_r,
+                out_prefix=os.path.join(hic_dir, f"map_{suffix}"),
+                normalize=normalize,
+                n_trajectories=len(trajectory_paths),
+                n_frames=total_frames,
+                bin_size=int(res),
+                dpi=int(plot_dpi),
+                formats=plot_formats,
             )
-            suffix = _resolution_label(int(res))
+
+        tag = "native" if int(res) == int(bin_size) else "rebin"
+        print(f"[hic] {tag:<6} @ {int(res):>7} bp <- {source} -> {os.path.relpath(bins_path, hic_dir)}")
+        for p in plot_paths:
+            print(f"[hic]                         {os.path.relpath(p, hic_dir)}")
+
+        map_outputs.append({
+            "bin_size": int(res),
+            "kind": tag,
+            "source": source,
+            "bins_path": os.path.abspath(bins_path),
+            "plot_paths": [os.path.abspath(p) for p in plot_paths],
+        })
+
+        if bool(compute_ps):
+            s_bp, P, pairs_per_s = _compute_ps(display_matrix, l_poly_r, int(res))
             ps_plot_paths: list[str] = []
             if bool(plot_enable):
                 ps_plot_paths = _plot_ps(
@@ -1113,27 +1036,25 @@ def make_hic_map_from_trajectories(
                     formats=plot_formats,
                     dpi=int(plot_dpi),
                 )
+            for p in ps_plot_paths:
+                print(f"[hic] P(s) @ {int(res):>7} bp -> {os.path.relpath(p, hic_dir)}")
             ps_outputs.append({
                 "bin_size": int(res),
                 "n_separations": int((pairs_per_s > 0).sum()),
                 "plot_paths": [os.path.abspath(p) for p in ps_plot_paths],
             })
-            for p in ps_plot_paths:
-                print(f"[hic] P(s) @ {int(res):>7} bp -> {os.path.relpath(p, hic_dir)}")
 
-    # ----- README + metadata.json -------------------------------------------
+    # ----- Phase 5: README + metadata.json ----------------------------------
     _write_readme(
         hic_dir,
         prefix=str(output_prefix),
         native_bp=int(bin_size),
         resolutions=resolutions,
         rebin_targets=rebin_targets,
-        balanced=bool(balance_ice and balance_stats is not None),
         n_trajectories=len(trajectory_paths),
         n_frames=total_frames,
     )
     json_path = os.path.join(hic_dir, "metadata.json")
-
     native_entry = next(m for m in map_outputs if m["bin_size"] == int(bin_size))
 
     info = {
@@ -1144,8 +1065,6 @@ def make_hic_map_from_trajectories(
         "map_outputs": map_outputs,
         "ps_outputs": ps_outputs,
         "mcool_path": os.path.abspath(mcool_path) if mcool_path else None,
-        "balance_ice": bool(balance_ice),
-        "balance_stats": balance_stats,
         "n_chrom": n_chrom,
         "bin_size": bin_size,
         "resolutions_bp": resolutions,
@@ -1214,9 +1133,6 @@ def make_hic_from_directory(sim_dir: str):
             max_frames_per_trajectory=getattr(ptc, "hic_max_frames_per_trajectory", None),
             rebin=getattr(ptc, "hic_rebin", []) or [],
             export_cooler=bool(getattr(ptc, "hic_export_cooler", False)),
-            balance_ice=bool(getattr(ptc, "hic_balance_ice", False)),
-            balance_ignore_diags=int(getattr(ptc, "hic_balance_ignore_diags", 2)),
-            balance_min_nnz=int(getattr(ptc, "hic_balance_min_nnz", 10)),
             compute_ps=bool(getattr(ptc, "hic_compute_ps", False)),
         )
 
