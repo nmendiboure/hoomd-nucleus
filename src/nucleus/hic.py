@@ -613,6 +613,74 @@ def _plot_ps(
 
 
 # ---------------------------------------------------------------------------
+# Observed / expected (per-chromosome diagonal-decay normalization)
+# ---------------------------------------------------------------------------
+
+def _compute_oe(matrix: np.ndarray, l_poly: np.ndarray) -> np.ndarray:
+    """Return the observed/expected matrix.
+
+    Convention:
+      - Intra-chromosomal blocks: each diagonal of separation s is divided
+        by the mean of its non-zero entries. Cells that are zero on input
+        (e.g. masked by `_zero_polymer_neighbourhood`) are ignored when
+        computing the expected, and the corresponding O/E entries are NaN.
+      - Inter-chromosomal blocks: each (chr_a, chr_b) block is divided by
+        the mean of its non-zero entries.
+      - Bins where expected==0 (entirely masked or empty) become NaN.
+
+    The returned matrix is a *ratio*. Plotting code is responsible for
+    taking log2 if desired.
+    """
+    M = np.asarray(matrix, dtype=np.float64)
+    l_poly = np.asarray(l_poly, dtype=np.int64)
+    if int(l_poly.sum()) != M.shape[0]:
+        raise ValueError("matrix size and l_poly sum disagree in O/E")
+
+    out = np.full_like(M, np.nan)
+
+    # ----- Intra-chromosomal: diagonal-by-diagonal -----
+    offset = 0
+    for n_raw in l_poly.tolist():
+        n = int(n_raw)
+        block = M[offset:offset + n, offset:offset + n]
+        out_block = out[offset:offset + n, offset:offset + n]
+        for s in range(n):
+            diag_vals = np.diagonal(block, offset=s)
+            nz = diag_vals != 0.0
+            if not nz.any():
+                continue
+            expected = float(diag_vals[nz].mean())
+            if expected <= 0.0:
+                continue
+            ratio = diag_vals / expected
+            i_arr = np.arange(n - s)
+            out_block[i_arr, i_arr + s] = ratio
+            if s > 0:
+                out_block[i_arr + s, i_arr] = ratio
+        offset += n
+
+    # ----- Inter-chromosomal: one expected per (chr_a, chr_b) block -----
+    starts = np.concatenate([[0], np.cumsum(l_poly)])
+    n_chr = int(l_poly.size)
+    for a in range(n_chr):
+        for b in range(a + 1, n_chr):
+            i0, i1 = int(starts[a]), int(starts[a + 1])
+            j0, j1 = int(starts[b]), int(starts[b + 1])
+            block = M[i0:i1, j0:j1]
+            nz = block != 0.0
+            if not nz.any():
+                continue
+            expected = float(block[nz].mean())
+            if expected <= 0.0:
+                continue
+            ratio = block / expected
+            out[i0:i1, j0:j1] = ratio
+            out[j0:j1, i0:i1] = ratio.T
+
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Heatmap plotting
 # ---------------------------------------------------------------------------
 
@@ -714,6 +782,83 @@ def plot_hic_map(
     return plot_paths
 
 
+def plot_hic_oe_map(
+    matrix_oe: np.ndarray,
+    l_poly: np.ndarray,
+    out_prefix: str,
+    *,
+    n_trajectories: int,
+    n_frames: int,
+    bin_size: int,
+    dpi: int = 300,
+    formats: Iterable[str] = ("png", "pdf"),
+    saturate_quantile: float = 0.99,
+) -> list[str]:
+    """Plot a divergent log2(observed/expected) heatmap.
+
+    The vmin/vmax are chosen symmetrically around log2(1)=0 from the
+    `saturate_quantile` of |log2(O/E)|, so red and blue cover the same
+    dynamic range and the colorbar is centered on "expected".
+    """
+    M = np.asarray(matrix_oe, dtype=np.float64)
+    A = np.where(M > 0.0, np.log2(np.maximum(M, 1.0e-12)), np.nan)
+
+    finite = A[np.isfinite(A)]
+    if finite.size:
+        vlim = float(np.quantile(np.abs(finite), float(saturate_quantile)))
+        if not np.isfinite(vlim) or vlim <= 0.0:
+            vlim = 1.0
+    else:
+        vlim = 1.0
+    vmin, vmax = -vlim, +vlim
+
+    bounds = np.concatenate([[0], np.cumsum(np.asarray(l_poly, dtype=int))])
+    centers = 0.5 * (bounds[:-1] + bounds[1:])
+    labels = _CHR_NAMES[:len(l_poly)]
+
+    cmap = plt.get_cmap("RdBu_r").copy()
+    cmap.set_bad("white")
+
+    fig, ax = plt.subplots(figsize=(9.5, 8.5), constrained_layout=True)
+    im = ax.imshow(
+        A,
+        origin="upper",
+        interpolation="nearest",
+        vmin=vmin,
+        vmax=vmax,
+        cmap=cmap,
+    )
+    ax.grid(False)
+
+    for b in bounds:
+        ax.axhline(b - 0.5, linewidth=0.45, alpha=0.55, color="black")
+        ax.axvline(b - 0.5, linewidth=0.45, alpha=0.55, color="black")
+
+    ax.set_xticks(centers)
+    ax.set_xticklabels(labels, rotation=0)
+    ax.set_yticks(centers)
+    ax.set_yticklabels(labels)
+    ax.set_xlabel("Chromosome")
+    ax.set_ylabel("Chromosome")
+    ax.set_title(
+        f"Synthetic Hi-C O/E (log2) | {n_trajectories} trajectories | "
+        f"{n_frames} frames | {bin_size} bp/bead",
+        pad=10,
+    )
+
+    cbar = fig.colorbar(im, ax=ax, shrink=0.92)
+    cbar.set_label("log2(observed / expected)")
+
+    plot_paths = []
+    for fmt in formats:
+        fmt_clean = str(fmt).lower().lstrip(".")
+        out_path = f"{out_prefix}.{fmt_clean}"
+        fig.savefig(out_path, dpi=int(dpi), bbox_inches="tight")
+        plot_paths.append(out_path)
+    plt.close(fig)
+    return plot_paths
+
+
 def _resolution_label(bin_size: int) -> str:
     bs = int(bin_size)
     if bs >= 1_000_000 and bs % 1_000_000 == 0:
@@ -739,14 +884,25 @@ Layout (flat — every artefact lives directly in this directory)
                          contact-kernel parameters, ...)
   README.txt             this file
 
-  contacts.mcool         multi-resolution cooler with raw gaussian counts
-                         under resolutions/<res>. Canonical source of every
-                         contact matrix — heatmaps and P(s) plots are read
-                         back from here, never from in-memory copies.
+  contacts.mcool         multi-resolution cooler with the gaussian counts
+                         under resolutions/<res>, native polymer mask
+                         applied. Canonical source of every contact matrix:
+                         heatmaps, O/E and P(s) plots are read back from
+                         here, never from in-memory copies.
 
   map_<res>_bins.tsv     genomic interval covered by each bin at <res>
   map_<res>.png / .pdf   chromosome-annotated heatmap at <res>
-                         (when hic_plot_enable = true)
+                         (when hic_plot_enable = true). The polymer mask
+                         (hic_ignore_neighbors) is re-applied at <res>
+                         before plotting so the diagonal does not crush
+                         the dynamic range at coarse bin sizes.
+
+  map_<res>_oe.png /     log2(observed/expected) heatmap at <res>, divergent
+  .pdf                   colormap centered on 0. Intra-chrom: each diagonal
+                         normalised by its mean; inter-chrom: per-block
+                         mean. Highlights centromere clusters, telomere
+                         clusters and rDNA-mediated structure.
+                         (when hic_plot_oe = true)
 
   ps_<res>.png / .pdf    contact probability P(s) at <res>, log-log
                          (when hic_compute_ps = true)
@@ -782,6 +938,117 @@ def _write_readme(
 
 
 # ---------------------------------------------------------------------------
+# Per-resolution rendering
+# ---------------------------------------------------------------------------
+
+def _render_resolution(
+    *,
+    counts: np.ndarray,
+    l_poly: np.ndarray,
+    chr_id: np.ndarray,
+    typeid: np.ndarray,
+    bin_size: int,
+    hic_dir: str,
+    ignore_diagonal: bool,
+    ignore_neighbors: int,
+    normalize: str,
+    n_trajectories: int,
+    n_frames: int,
+    plot_enable: bool,
+    plot_oe: bool,
+    compute_ps: bool,
+    plot_dpi: int,
+    plot_formats: Iterable[str],
+) -> dict:
+    """Render every artefact for a single resolution.
+
+    Steps, in order:
+      1. Apply the polymer-neighbour mask **at this resolution**, on a
+         working copy. The mcool / source counts are not modified.
+      2. Convert to display values (probability = counts / n_frames).
+      3. Write `map_<res>_bins.tsv`.
+      4. Plot the raw heatmap.
+      5. Optionally plot the log2(observed/expected) heatmap.
+      6. Optionally compute and plot P(s).
+
+    The per-resolution mask is what removes the visual diagonal dominance:
+    at coarse resolutions the within-bin and ±1-bin contacts are still
+    short-range polymer signal even after the native mask, so they must
+    be re-zeroed once the matrix has been rebinned.
+    """
+    suffix = _resolution_label(int(bin_size))
+
+    counts_masked = np.asarray(counts, dtype=np.float64).copy()
+    _zero_polymer_neighbourhood(
+        matrix=counts_masked,
+        l_poly=l_poly,
+        ignore_diagonal=bool(ignore_diagonal),
+        ignore_neighbors=int(ignore_neighbors),
+    )
+
+    if str(normalize).lower() == "probability":
+        display_matrix = counts_masked / max(int(n_frames), 1)
+    else:
+        display_matrix = counts_masked
+
+    bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
+    _write_bins_tsv(bins_path, chr_id=chr_id, typeid=typeid, bin_size=int(bin_size))
+
+    plot_paths: list[str] = []
+    if plot_enable:
+        plot_paths = plot_hic_map(
+            matrix=display_matrix,
+            l_poly=l_poly,
+            out_prefix=os.path.join(hic_dir, f"map_{suffix}"),
+            normalize=normalize,
+            n_trajectories=int(n_trajectories),
+            n_frames=int(n_frames),
+            bin_size=int(bin_size),
+            dpi=int(plot_dpi),
+            formats=plot_formats,
+        )
+
+    oe_plot_paths: list[str] = []
+    if plot_enable and plot_oe:
+        oe_matrix = _compute_oe(display_matrix, l_poly)
+        oe_plot_paths = plot_hic_oe_map(
+            matrix_oe=oe_matrix,
+            l_poly=l_poly,
+            out_prefix=os.path.join(hic_dir, f"map_{suffix}_oe"),
+            n_trajectories=int(n_trajectories),
+            n_frames=int(n_frames),
+            bin_size=int(bin_size),
+            dpi=int(plot_dpi),
+            formats=plot_formats,
+        )
+
+    ps_plot_paths: list[str] = []
+    n_separations = 0
+    if compute_ps:
+        s_bp, P, pairs_per_s = _compute_ps(display_matrix, l_poly, int(bin_size))
+        n_separations = int((pairs_per_s > 0).sum())
+        if plot_enable:
+            ps_plot_paths = _plot_ps(
+                s_bp=s_bp,
+                P=P,
+                out_prefix=os.path.join(hic_dir, f"ps_{suffix}"),
+                bin_size=int(bin_size),
+                n_trajectories=int(n_trajectories),
+                n_frames=int(n_frames),
+                formats=plot_formats,
+                dpi=int(plot_dpi),
+            )
+
+    return {
+        "bins_path": os.path.abspath(bins_path),
+        "plot_paths": [os.path.abspath(p) for p in plot_paths],
+        "oe_plot_paths": [os.path.abspath(p) for p in oe_plot_paths],
+        "ps_plot_paths": [os.path.abspath(p) for p in ps_plot_paths],
+        "n_separations": int(n_separations),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -809,6 +1076,7 @@ def make_hic_map_from_trajectories(
     rebin: Iterable[int] | None = None,
     export_cooler: bool = False,
     compute_ps: bool = False,
+    plot_oe: bool = False,
 ):
     """Build a synthetic Hi-C from one or more trajectories.
 
@@ -967,10 +1235,11 @@ def make_hic_map_from_trajectories(
             for res, _uri in written:
                 print(f"[hic] wrote contacts.mcool::resolutions/{res}")
 
-    # ----- Phase 4: bins.tsv + heatmap (+ P(s)) per resolution --------------
+    # ----- Phase 4: bins.tsv + heatmap (+ O/E + P(s)) per resolution --------
     # Source the count matrix from the .mcool when present so the on-disk
     # archive is the ground truth. Fall back to the in-RAM rebinned matrix
-    # only when no .mcool was written.
+    # only when no .mcool was written. The polymer-neighbour mask is
+    # re-applied per-resolution inside _render_resolution.
     map_outputs: list[dict] = []
     ps_outputs: list[dict] = []
 
@@ -986,62 +1255,49 @@ def make_hic_map_from_trajectories(
         chr_id_r = chr_id_by_res[int(res)]
         typeid_r = typeid_by_res[int(res)]
 
-        if str(normalize).lower() == "probability":
-            display_matrix = counts / max(int(total_frames), 1)
-        else:
-            display_matrix = counts
-
-        suffix = _resolution_label(int(res))
-        bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
-        _write_bins_tsv(bins_path, chr_id=chr_id_r, typeid=typeid_r, bin_size=int(res))
-
-        plot_paths: list[str] = []
-        if bool(plot_enable):
-            plot_paths = plot_hic_map(
-                matrix=display_matrix,
-                l_poly=l_poly_r,
-                out_prefix=os.path.join(hic_dir, f"map_{suffix}"),
-                normalize=normalize,
-                n_trajectories=len(trajectory_paths),
-                n_frames=total_frames,
-                bin_size=int(res),
-                dpi=int(plot_dpi),
-                formats=plot_formats,
-            )
+        rendered = _render_resolution(
+            counts=counts,
+            l_poly=l_poly_r,
+            chr_id=chr_id_r,
+            typeid=typeid_r,
+            bin_size=int(res),
+            hic_dir=hic_dir,
+            ignore_diagonal=bool(ignore_diagonal),
+            ignore_neighbors=int(ignore_neighbors),
+            normalize=normalize,
+            n_trajectories=len(trajectory_paths),
+            n_frames=total_frames,
+            plot_enable=bool(plot_enable),
+            plot_oe=bool(plot_oe),
+            compute_ps=bool(compute_ps),
+            plot_dpi=int(plot_dpi),
+            plot_formats=plot_formats,
+        )
 
         tag = "native" if int(res) == int(bin_size) else "rebin"
-        print(f"[hic] {tag:<6} @ {int(res):>7} bp <- {source} -> {os.path.relpath(bins_path, hic_dir)}")
-        for p in plot_paths:
+        print(f"[hic] {tag:<6} @ {int(res):>7} bp <- {source} -> "
+              f"{os.path.relpath(rendered['bins_path'], hic_dir)}")
+        for p in rendered["plot_paths"]:
             print(f"[hic]                         {os.path.relpath(p, hic_dir)}")
+        for p in rendered["oe_plot_paths"]:
+            print(f"[hic]   O/E              ->  {os.path.relpath(p, hic_dir)}")
+        for p in rendered["ps_plot_paths"]:
+            print(f"[hic]   P(s)             ->  {os.path.relpath(p, hic_dir)}")
 
         map_outputs.append({
             "bin_size": int(res),
             "kind": tag,
             "source": source,
-            "bins_path": os.path.abspath(bins_path),
-            "plot_paths": [os.path.abspath(p) for p in plot_paths],
+            "bins_path": rendered["bins_path"],
+            "plot_paths": rendered["plot_paths"],
+            "oe_plot_paths": rendered["oe_plot_paths"],
         })
 
         if bool(compute_ps):
-            s_bp, P, pairs_per_s = _compute_ps(display_matrix, l_poly_r, int(res))
-            ps_plot_paths: list[str] = []
-            if bool(plot_enable):
-                ps_plot_paths = _plot_ps(
-                    s_bp=s_bp,
-                    P=P,
-                    out_prefix=os.path.join(hic_dir, f"ps_{suffix}"),
-                    bin_size=int(res),
-                    n_trajectories=len(trajectory_paths),
-                    n_frames=total_frames,
-                    formats=plot_formats,
-                    dpi=int(plot_dpi),
-                )
-            for p in ps_plot_paths:
-                print(f"[hic] P(s) @ {int(res):>7} bp -> {os.path.relpath(p, hic_dir)}")
             ps_outputs.append({
                 "bin_size": int(res),
-                "n_separations": int((pairs_per_s > 0).sum()),
-                "plot_paths": [os.path.abspath(p) for p in ps_plot_paths],
+                "n_separations": rendered["n_separations"],
+                "plot_paths": rendered["ps_plot_paths"],
             })
 
     # ----- Phase 5: README + metadata.json ----------------------------------
@@ -1134,6 +1390,7 @@ def make_hic_from_directory(sim_dir: str):
             rebin=getattr(ptc, "hic_rebin", []) or [],
             export_cooler=bool(getattr(ptc, "hic_export_cooler", False)),
             compute_ps=bool(getattr(ptc, "hic_compute_ps", False)),
+            plot_oe=bool(getattr(ptc, "hic_plot_oe", False)),
         )
 
     return make_hic_map_from_trajectories(

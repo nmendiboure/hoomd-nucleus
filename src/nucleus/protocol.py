@@ -155,6 +155,7 @@ class Protocol:
         self.hic_rebin = []
         self.hic_export_cooler = False
         self.hic_compute_ps = False
+        self.hic_plot_oe = False
 
         self._uid = 0
         self._raw_config: dict[str, Any] = {}
@@ -448,6 +449,7 @@ class Protocol:
             "hic_rebin",
             "hic_export_cooler",
             "hic_compute_ps",
+            "hic_plot_oe",
         }
         payload = {
             k: v for k, v in self.__dict__.items()

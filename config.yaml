@@ -159,3 +159,9 @@ hic_export_cooler:         true
 
 # Contact probability vs. genomic separation, P(s). Computed per resolution.
 hic_compute_ps:            true
+
+# Additional log2(observed/expected) heatmap per resolution. Intra-chromosomal
+# blocks are normalised diagonal-by-diagonal, inter-chromosomal blocks by
+# per-block mean. Highlights centromere/telomere clustering and inter-arm
+# structure that the raw heatmap hides under the diagonal.
+hic_plot_oe:               true
