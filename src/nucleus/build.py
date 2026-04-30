@@ -529,17 +529,13 @@ def set_chromosomes(protocol, npz_path=None):
     )
 
     # --- Telomeres on the inner periphery ---------------------------------
-    # The chr XII right telomere is special: in this genome model the rDNA
-    # extends to the end of the chromosome, so n_tail is just one bond.
-    # We override its peripheral slot with a point near rdna_last so the
-    # final backbone bond stays around 1 sigma instead of crossing the
-    # nucleus.
+    # The chr XII right telomere is now a regular peripheral telomere: the
+    # rDNA only spans [RDNA_START_BP, RDNA_END_BP); the distal portion of
+    # chr XII is normal chromatin that walks from the nucleolar surface
+    # back out to a fibonacci-sphere slot like every other telomere.
     R_telo = float(protocol.telomere_target_radius_fraction) * R
     telo_points = _fibonacci_sphere(2 * gn.N_CHR, R_telo, rng)
     rng.shuffle(telo_points)
-    chr12_right_slot = 2 * c12 + 1
-    rdna_last_dir = rdna_last_pos / max(np.linalg.norm(rdna_last_pos), 1e-12)
-    telo_points[chr12_right_slot] = rdna_last_dir * R_telo
     for k, gid in enumerate(telo_ids):
         positions[int(gid)] = telo_points[k]
         hash_.add(telo_points[k])
@@ -613,14 +609,19 @@ def set_chromosomes(protocol, npz_path=None):
                 for k in range(1, n_bridge):
                     positions[s + cen_loc + k] = bridge[k]
 
-            # Tail: rdna_last -> telo_right (no ellipsoid constraint:
-            # the walk starts inside the nucleolus and exits naturally).
+            # Tail: rdna_last -> telo_right. The walk starts at the
+            # nucleolar surface (rdna_last_pos sits just inside the
+            # ellipsoid) and ends at a regular peripheral telomere. The
+            # outside_ellipsoid constraint is enabled so the chromatin tail
+            # does not re-enter the nucleolar volume mid-walk; the few
+            # initial steps that begin from inside fall back on a drift
+            # step that pushes the walk outward toward telo_right_pos.
             n_tail = n - 1 - rdna_last_local
             if n_tail >= 1:
                 tail = _bridged_walk(
                     start=rdna_last_pos, end=telo_right_pos, n_steps=n_tail,
                     R_clip=R_clip, hash_=hash_, min_sep=min_sep, sigma_step=sigma_step,
-                    rng=rng,
+                    rng=rng, outside_ellipsoid=ellipsoid,
                 )
                 for k in range(1, n_tail):
                     positions[s + rdna_last_local + k] = tail[k]
