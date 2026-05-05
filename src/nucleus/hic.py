@@ -3,7 +3,7 @@ Synthetic Hi-C generation from one or many HOOMD/GSD trajectories.
 
 The pipeline is intentionally linear:
 
-    1. Accumulate gaussian contact counts at the native resolution.
+    1. Accumulate binary contact counts at the native resolution.
     2. Rebin the count matrix to every requested resolution.
     3. Write all resolutions (native + rebins) into a single contacts.mcool.
     4. For each resolution, read the matrix back from the .mcool and
@@ -13,9 +13,13 @@ The .mcool is therefore the canonical source of every numerical array;
 heatmaps and P(s) curves are *views* of it. There is no in-RAM source of
 truth that disagrees with what is on disk.
 
-The contact kernel is a truncated gaussian:
-    K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
-         = 0                         otherwise
+The contact kernel is a hard cutoff:
+    K(d) = 1   for d <= contact_radius
+         = 0   otherwise
+
+Each frame contributes either 0 or 1 to a given (i, j) cell, so the
+accumulated matrix is the integer count of frames in which beads i and j
+were within `contact_radius` of each other. No Gaussian smoothing.
 
 Only genomic chromatin beads contribute (SPB excluded via n_chrom).
 """
@@ -87,7 +91,6 @@ def _normalise_optional_int(value):
 
 def _validate_contact_options(
     contact_radius: float,
-    gaussian_sigma: float,
     frame_start: int,
     frame_stop,
     frame_stride: int,
@@ -102,8 +105,6 @@ def _validate_contact_options(
 
     if float(contact_radius) <= 0.0:
         raise ValueError("hic_contact_radius must be > 0")
-    if float(gaussian_sigma) <= 0.0:
-        raise ValueError("hic_gaussian_sigma must be > 0")
     if int(frame_start) < 0:
         raise ValueError("hic_frame_start must be >= 0")
     if frame_stop is not None and int(frame_stop) <= int(frame_start):
@@ -265,10 +266,13 @@ def _accumulate_frame_contacts_sparse(
     acc: np.ndarray,
     pos: np.ndarray,
     contact_radius: float,
-    gaussian_sigma: float,
     include_diagonal: bool = False,
 ):
-    """Sparse contact accumulation using a spatial neighbour search."""
+    """Sparse binary-contact accumulation using a spatial neighbour search.
+
+    A pair (i, j) inside `contact_radius` contributes exactly +1 to acc[i, j]
+    and acc[j, i]. No distance-dependent weighting.
+    """
     tree = cKDTree(pos)
     pairs = _query_pairs(tree, radius=float(contact_radius))
 
@@ -281,12 +285,8 @@ def _accumulate_frame_contacts_sparse(
 
     i = pairs[:, 0]
     j = pairs[:, 1]
-    diff = pos[i] - pos[j]
-    d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
-    values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
-
-    np.add.at(acc, (i, j), values)
-    np.add.at(acc, (j, i), values)
+    np.add.at(acc, (i, j), 1.0)
+    np.add.at(acc, (j, i), 1.0)
     return int(len(pairs))
 
 
@@ -294,13 +294,14 @@ def _accumulate_frame_contacts_dense(
     acc: np.ndarray,
     pos: np.ndarray,
     contact_radius: float,
-    gaussian_sigma: float,
     block_size: int,
 ):
-    """Dense all-vs-all contact accumulation kept as a compatibility fallback."""
+    """Dense all-vs-all binary contact accumulation (compatibility fallback).
+
+    A pair within `contact_radius` contributes +1, otherwise 0.
+    """
     n = pos.shape[0]
     r2_cut = float(contact_radius) ** 2
-    inv_two_sigma2 = 1.0 / (2.0 * float(gaussian_sigma) ** 2)
 
     for i0 in range(0, n, block_size):
         i1 = min(i0 + block_size, n)
@@ -312,8 +313,7 @@ def _accumulate_frame_contacts_dense(
             diff = pi[:, None, :] - pj[None, :, :]
             d2 = np.einsum("ijk,ijk->ij", diff, diff, optimize=True)
 
-            values = np.exp(-d2 * inv_two_sigma2)
-            values[d2 > r2_cut] = 0.0
+            values = (d2 <= r2_cut).astype(np.float64)
 
             if i0 == j0:
                 acc[i0:i1, j0:j1] += values
@@ -328,7 +328,6 @@ def _accumulate_frame_contacts(
     acc: np.ndarray,
     pos: np.ndarray,
     contact_radius: float,
-    gaussian_sigma: float,
     block_size: int,
     algorithm: str,
     include_diagonal: bool,
@@ -338,14 +337,12 @@ def _accumulate_frame_contacts(
             acc=acc,
             pos=pos,
             contact_radius=contact_radius,
-            gaussian_sigma=gaussian_sigma,
             include_diagonal=include_diagonal,
         )
     return _accumulate_frame_contacts_dense(
         acc=acc,
         pos=pos,
         contact_radius=contact_radius,
-        gaussian_sigma=gaussian_sigma,
         block_size=block_size,
     )
 
@@ -497,7 +494,9 @@ def _export_mcool(
 ):
     """Write each resolution as a cooler under resolutions/<res>.
 
-    The pixel `count` column is float (gaussian-weighted sums), not int.
+    The pixel `count` column is stored as float64. At the native resolution
+    the values are integer frame-counts (binary contacts summed over frames);
+    at coarser resolutions they remain integer-valued sums of those counts.
     """
     if not _HAS_COOLER:
         raise RuntimeError(
@@ -884,8 +883,8 @@ Layout (flat — every artefact lives directly in this directory)
                          contact-kernel parameters, ...)
   README.txt             this file
 
-  contacts.mcool         multi-resolution cooler with the gaussian counts
-                         under resolutions/<res>, native polymer mask
+  contacts.mcool         multi-resolution cooler with the binary contact
+                         counts under resolutions/<res>, native polymer mask
                          applied. Canonical source of every contact matrix:
                          heatmaps, O/E and P(s) plots are read back from
                          here, never from in-memory copies.
@@ -1058,7 +1057,6 @@ def make_hic_map_from_trajectories(
     outdir: str,
     *,
     contact_radius: float = 2.5,
-    gaussian_sigma: float = 1.0,
     frame_start: int = 0,
     frame_stop=None,
     frame_stride: int = 1,
@@ -1081,7 +1079,7 @@ def make_hic_map_from_trajectories(
     """Build a synthetic Hi-C from one or more trajectories.
 
     Pipeline:
-        1. accumulate gaussian counts at the native resolution
+        1. accumulate binary contact counts at the native resolution
         2. rebin to every requested resolution
         3. write contacts.mcool (all resolutions)
         4. for each resolution: load matrix from .mcool, write bins.tsv,
@@ -1096,7 +1094,6 @@ def make_hic_map_from_trajectories(
     frame_stop = _normalise_optional_int(frame_stop)
     normalize, algorithm, max_frames_per_trajectory = _validate_contact_options(
         contact_radius=float(contact_radius),
-        gaussian_sigma=float(gaussian_sigma),
         frame_start=int(frame_start),
         frame_stop=frame_stop,
         frame_stride=int(frame_stride),
@@ -1139,9 +1136,9 @@ def make_hic_map_from_trajectories(
     selected_frame_indices: list[list[int]] = []
 
     print(
-        f"[hic] building aggregated gaussian Hi-C from {len(trajectory_paths)} trajectory file(s), "
+        f"[hic] building aggregated binary Hi-C from {len(trajectory_paths)} trajectory file(s), "
         f"n_chrom={n_chrom}, r_cut={float(contact_radius):g} sigma, "
-        f"sigma_g={float(gaussian_sigma):g} sigma, algorithm={algorithm_used}"
+        f"algorithm={algorithm_used}"
     )
     if algorithm == "auto" and algorithm_used == "dense":
         print("[hic] scipy not available -> falling back to dense all-vs-all distances")
@@ -1185,7 +1182,6 @@ def make_hic_map_from_trajectories(
                     acc=contact_sum,
                     pos=pos,
                     contact_radius=float(contact_radius),
-                    gaussian_sigma=float(gaussian_sigma),
                     block_size=int(block_size),
                     algorithm=algorithm_used,
                     include_diagonal=include_diagonal,
@@ -1334,7 +1330,7 @@ def make_hic_map_from_trajectories(
         "frame_stride": int(frame_stride),
         "max_frames_per_trajectory": max_frames_per_trajectory,
         "contact_radius": float(contact_radius),
-        "gaussian_sigma": float(gaussian_sigma),
+        "contact_kernel": "binary",
         "ignore_diagonal": bool(ignore_diagonal),
         "ignore_neighbors": int(ignore_neighbors),
         "normalize": normalize,
@@ -1372,7 +1368,6 @@ def make_hic_from_directory(sim_dir: str):
             metadata_path=metadata_path,
             outdir=sim_dir,
             contact_radius=float(ptc.hic_contact_radius),
-            gaussian_sigma=float(ptc.hic_gaussian_sigma),
             frame_start=int(ptc.hic_frame_start),
             frame_stop=ptc.hic_frame_stop,
             frame_stride=int(ptc.hic_frame_stride),

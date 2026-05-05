@@ -470,14 +470,15 @@ every pair $(i, j)$ of genomic chromatin beads at distance $d_{ij}$,
 contribute
 
 $$
-K(d_{ij}) = \exp\!\left(-\frac{d_{ij}^{2}}{2\,\sigma_K^{2}}\right)
-\quad \text{if } d_{ij} \le r_\mathrm{contact}
+K(d_{ij}) = \mathbf{1}\!\left[d_{ij} \le r_\mathrm{contact}\right]
 $$
 
-where $\sigma_K = $ `hic_gaussian_sigma` and $r_\mathrm{contact}=$
-`hic_contact_radius`. Truncation at $r_\mathrm{cut} \sim 2.5$–$3.0\sigma$
-matches sparse yeast Hi-C statistics; the soft Gaussian gives smoother
-maps than a hard cutoff.
+where $r_\mathrm{contact}=$ `hic_contact_radius`. Each frame contributes
+exactly 0 or 1 per pair, so the accumulated matrix is the integer count
+of frames in which beads $i$ and $j$ were within $r_\mathrm{contact}$ of
+each other (no Gaussian smoothing). Truncation at
+$r_\mathrm{cut} \sim 2.5$–$3.0\,\sigma$ matches sparse yeast Hi-C
+statistics.
 
 Contributions are accumulated across all frames and all replicates
 into a single matrix, optionally normalised to a probability and
@@ -639,8 +640,7 @@ WCA reduced units, FIRE internals, and YAML syntax knobs are omitted
 
 | Parameter | Default | Effect |
 |---|---|---|
-| `hic_contact_radius` | 2.5 | Truncation radius (σ) |
-| `hic_gaussian_sigma` | 1.0 | Gaussian kernel width (σ) |
+| `hic_contact_radius` | 2.5 | Hard cutoff radius (σ); pair counts +1 per frame inside |
 | `hic_ignore_neighbors` | 1 | Exclude diagonal+1 |
 | `hic_normalize` | `probability` | Or `counts` |
 

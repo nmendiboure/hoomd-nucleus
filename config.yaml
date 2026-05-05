@@ -3,8 +3,8 @@
 # WCA / FIRE / metadata sections are usually left at their defaults.
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
-seed:                  42
-bin_size:              1000      # bp / bead
+seed:                  40
+bin_size:              5000      # bp / bead
 
 # Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
 #   (A) Set nucleus_radius_um (physical radius in microns; yeast = 1.0) and
@@ -14,7 +14,7 @@ bin_size:              1000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.08
+nucleus_phi:           0.10
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
@@ -37,7 +37,7 @@ nucleolus_c:                14.0
 #              forces; chromatin exclusion via WCA cores).
 # 'field'    : analytic NuclearFields Custom CPU force (rDNA anchor inside
 #              the ellipsoid + chromatin exclusion outside). No filler beads.
-nucleole_type:  field
+nucleole_type:  scaffold
 
 # Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
 nucleolar_scaffold_count:      auto    # 'auto' or integer
@@ -81,13 +81,13 @@ rattle_tolerance:                   1.0e-5
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
 # loops cannot span a centromere or overlap each other.
 
-loops_enable:                  true
-loops_mean_spacing_kb:         20.0      # average spacing between loops
+loops_enable:                  false
+loops_mean_spacing_kb:         15.0      # average spacing between loops
 loops_size_min_kb:              5.0      # avoid tiny local loops
-loops_size_max_kb:             25.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            10.0      # most loops remain short
+loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            12.0      # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
-loops_exclude_telo_kb:         10.0      # avoid artificial end-looping
+loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
 loops_bond_k:                   5.0      # weak/moderate harmonic loop restraint
 
@@ -125,16 +125,14 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
-n_run_steps:          300_000
-run_dump_period:        3_000
-production_replicates:     30
+n_run_steps:          500_000
+run_dump_period:       10_000
+production_replicates:     25
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
-# Truncated gaussian kernel: K(d) = exp(-d^2 / 2σ²) for d ≤ r_cut.
 hic_enable:            true
 hic_contact_radius:    2.5
-hic_gaussian_sigma:    1.0
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1

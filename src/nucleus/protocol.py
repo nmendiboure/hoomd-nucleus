@@ -135,7 +135,6 @@ class Protocol:
         # Synthetic Hi-C postprocessing
         self.hic_enable = True
         self.hic_contact_radius = 2.5
-        self.hic_gaussian_sigma = 1.0
         self.hic_frame_start = 0
         self.hic_frame_stop = None
         self.hic_frame_stride = 1
@@ -370,8 +369,6 @@ class Protocol:
             raise ValueError("hic_frame_stride must be >= 1")
         if float(self.hic_contact_radius) <= 0.0:
             raise ValueError("hic_contact_radius must be > 0")
-        if float(self.hic_gaussian_sigma) <= 0.0:
-            raise ValueError("hic_gaussian_sigma must be > 0")
         if int(self.hic_ignore_neighbors) < 0:
             raise ValueError("hic_ignore_neighbors must be >= 0")
         if str(self.hic_normalize).lower() not in {"counts", "probability"}:
@@ -434,7 +431,6 @@ class Protocol:
             "production_overwrite",
             "hic_enable",
             "hic_contact_radius",
-            "hic_gaussian_sigma",
             "hic_frame_start",
             "hic_frame_stop",
             "hic_frame_stride",
