@@ -57,7 +57,7 @@ min_separation:       0.85
 init_step_sigma:      0.5
 
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
-k_backbone:    30.0
+k_backbone:    100.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
 r0_cen_spb:     3.0

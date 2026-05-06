@@ -580,6 +580,23 @@ def set_chromosomes(protocol, npz_path=None):
              f"chromatin beads through the wall during FIRE). Lower "
              f"rabl_cen_shell in config to silence this warning.")
 
+    # First pass: place all 16 centromere anchors before growing any arm.
+    # If we interleaved placement and arms (as before) the early arms would
+    # fill the SPB shell with bonded chromatin and starve the last few
+    # centromeres of free sites -- a failure that only fires for tight
+    # nuclei (high nucleus_phi, small R) because the shell volume scales
+    # with R while r0_cen_spb does not.
+    cen_positions = {}
+    for c in chr_order:
+        cen_pos = _sample_in_shell(
+            center=spb_pos, r_min=cen_shell_min, r_max=cen_shell_max,
+            R_clip=R_clip, hash_=hash_, min_sep=min_sep, rng=rng,
+            forbidden_ellipsoid=ellipsoid,
+        )
+        cen_positions[c] = cen_pos
+        positions[int(cen_ids[c])] = cen_pos
+        hash_.add(cen_pos)
+
     for c in chr_order:
         n = int(l_poly[c])
         s = int(starts[c])
@@ -588,14 +605,7 @@ def set_chromosomes(protocol, npz_path=None):
         is_xii = (c == c12)
         telo_left_pos = positions[int(telo_ids[2 * c])]
         telo_right_pos = positions[int(telo_ids[2 * c + 1])]
-
-        cen_pos = _sample_in_shell(
-            center=spb_pos, r_min=cen_shell_min, r_max=cen_shell_max,
-            R_clip=R_clip, hash_=hash_, min_sep=min_sep, rng=rng,
-            forbidden_ellipsoid=ellipsoid,
-        )
-        positions[cen_g] = cen_pos
-        hash_.add(cen_pos)
+        cen_pos = cen_positions[c]
 
         # Left arm: cen -> telo_left (excludes the nucleolus).
         if cen_loc > 0:
@@ -679,6 +689,16 @@ def set_chromosomes(protocol, npz_path=None):
     # --- Non-genomic nucleolar scaffold (deferred so it does not crowd  ---
     # --- the rDNA chain or compete with bridges for surface space)     ---
     if n_scaffold > 0:
+        # _relax_overlaps moved chromatin in-place but the spatial hash still
+        # holds the *pre-relax* positions, so sampling against this stale
+        # index would let scaffolds land on top of chromatin beads (we have
+        # observed scaffold-chromatin overlaps as small as 0.3 sigma, which
+        # FIRE cannot recover from -- the scaffold ends up ejected from the
+        # box). Rebuild the hash from current positions before placement.
+        hash_ = _SpatialHash(cell_size=min_sep)
+        hash_.add(spb_pos)
+        for k in range(n_chrom):
+            hash_.add(positions[k])
         scaffold_pts = _sample_inside_ellipsoid(
             n_scaffold, nuc_center, nuc_axes, R_clip, hash_, min_sep, rng,
         )
