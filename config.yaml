@@ -14,7 +14,7 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.10
+nucleus_phi:           0.15
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
@@ -131,13 +131,20 @@ nlist_buffer:          0.8
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:            0.005
 n_run_steps:          500_000
-run_dump_period:       10_000
+run_dump_period:        5_000
 production_replicates:     1
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
+# Contact kernel inside hic_contact_radius:
+#   hic_gaussian_sigma: null  -> binary kernel K(d)=1; integer frame counts.
+#   hic_gaussian_sigma: <σ>   -> truncated Gaussian K(d)=exp(-d²/(2σ²));
+#                                continuous weights, densifies single-replicate
+#                                maps (recommended when n_frames per replicate
+#                                is small, ≲100).
 hic_enable:            true
 hic_contact_radius:    2.5
+hic_gaussian_sigma:    1.0
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1

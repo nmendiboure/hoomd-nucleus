@@ -3,7 +3,7 @@ Synthetic Hi-C generation from one or many HOOMD/GSD trajectories.
 
 The pipeline is intentionally linear:
 
-    1. Accumulate binary contact counts at the native resolution.
+    1. Accumulate per-frame contact contributions at the native resolution.
     2. Rebin the count matrix to every requested resolution.
     3. Write all resolutions (native + rebins) into a single contacts.mcool.
     4. For each resolution, read the matrix back from the .mcool and
@@ -13,13 +13,21 @@ The .mcool is therefore the canonical source of every numerical array;
 heatmaps and P(s) curves are *views* of it. There is no in-RAM source of
 truth that disagrees with what is on disk.
 
-The contact kernel is a hard cutoff:
-    K(d) = 1   for d <= contact_radius
-         = 0   otherwise
+Two contact kernels are available, selected via `gaussian_sigma`:
 
-Each frame contributes either 0 or 1 to a given (i, j) cell, so the
-accumulated matrix is the integer count of frames in which beads i and j
-were within `contact_radius` of each other. No Gaussian smoothing.
+    Binary (default, gaussian_sigma=None or <=0):
+        K(d) = 1   for d <= contact_radius
+             = 0   otherwise
+        Each frame contributes 0 or 1 per pair; the accumulated matrix is
+        the integer count of frames in which beads i and j were within
+        `contact_radius` of each other.
+
+    Gaussian (gaussian_sigma > 0):
+        K(d) = exp(-d^2 / (2 sigma^2))   for d <= contact_radius
+             = 0                         otherwise
+        Each frame contributes a continuous weight in (0, 1] per pair,
+        which densifies single-replicate maps and is closer to the
+        finite resolution of an experimental cross-link.
 
 Only genomic chromatin beads contribute (SPB excluded via n_chrom).
 """
@@ -87,6 +95,18 @@ def _normalise_optional_int(value):
     if isinstance(value, str) and value.lower() in {"", "none", "null"}:
         return None
     return int(value)
+
+
+def _normalise_optional_sigma(value):
+    """Return a positive float or None (binary kernel) for gaussian_sigma."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value.lower() in {"", "none", "null"}:
+        return None
+    sigma = float(value)
+    if sigma <= 0.0:
+        return None
+    return sigma
 
 
 def _validate_contact_options(
@@ -266,12 +286,14 @@ def _accumulate_frame_contacts_sparse(
     acc: np.ndarray,
     pos: np.ndarray,
     contact_radius: float,
+    gaussian_sigma: float | None = None,
     include_diagonal: bool = False,
 ):
-    """Sparse binary-contact accumulation using a spatial neighbour search.
+    """Sparse contact accumulation using a spatial neighbour search.
 
-    A pair (i, j) inside `contact_radius` contributes exactly +1 to acc[i, j]
-    and acc[j, i]. No distance-dependent weighting.
+    If `gaussian_sigma` is None, each pair (i, j) inside `contact_radius`
+    contributes exactly +1 (binary kernel). Otherwise each pair contributes
+    exp(-d^2 / (2 sigma^2)) (truncated Gaussian kernel).
     """
     tree = cKDTree(pos)
     pairs = _query_pairs(tree, radius=float(contact_radius))
@@ -285,8 +307,15 @@ def _accumulate_frame_contacts_sparse(
 
     i = pairs[:, 0]
     j = pairs[:, 1]
-    np.add.at(acc, (i, j), 1.0)
-    np.add.at(acc, (j, i), 1.0)
+    if gaussian_sigma is None:
+        np.add.at(acc, (i, j), 1.0)
+        np.add.at(acc, (j, i), 1.0)
+    else:
+        diff = pos[i] - pos[j]
+        d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
+        values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
+        np.add.at(acc, (i, j), values)
+        np.add.at(acc, (j, i), values)
     return int(len(pairs))
 
 
@@ -295,13 +324,21 @@ def _accumulate_frame_contacts_dense(
     pos: np.ndarray,
     contact_radius: float,
     block_size: int,
+    gaussian_sigma: float | None = None,
 ):
-    """Dense all-vs-all binary contact accumulation (compatibility fallback).
+    """Dense all-vs-all contact accumulation (compatibility fallback).
 
-    A pair within `contact_radius` contributes +1, otherwise 0.
+    If `gaussian_sigma` is None, a pair within `contact_radius` contributes
+    +1 (binary kernel). Otherwise it contributes exp(-d^2 / (2 sigma^2))
+    (truncated Gaussian kernel).
     """
     n = pos.shape[0]
     r2_cut = float(contact_radius) ** 2
+    inv_two_sigma2 = (
+        1.0 / (2.0 * float(gaussian_sigma) ** 2)
+        if gaussian_sigma is not None
+        else None
+    )
 
     for i0 in range(0, n, block_size):
         i1 = min(i0 + block_size, n)
@@ -313,7 +350,11 @@ def _accumulate_frame_contacts_dense(
             diff = pi[:, None, :] - pj[None, :, :]
             d2 = np.einsum("ijk,ijk->ij", diff, diff, optimize=True)
 
-            values = (d2 <= r2_cut).astype(np.float64)
+            if inv_two_sigma2 is None:
+                values = (d2 <= r2_cut).astype(np.float64)
+            else:
+                values = np.exp(-d2 * inv_two_sigma2)
+                values[d2 > r2_cut] = 0.0
 
             if i0 == j0:
                 acc[i0:i1, j0:j1] += values
@@ -331,12 +372,14 @@ def _accumulate_frame_contacts(
     block_size: int,
     algorithm: str,
     include_diagonal: bool,
+    gaussian_sigma: float | None = None,
 ):
     if algorithm == "sparse":
         return _accumulate_frame_contacts_sparse(
             acc=acc,
             pos=pos,
             contact_radius=contact_radius,
+            gaussian_sigma=gaussian_sigma,
             include_diagonal=include_diagonal,
         )
     return _accumulate_frame_contacts_dense(
@@ -344,6 +387,7 @@ def _accumulate_frame_contacts(
         pos=pos,
         contact_radius=contact_radius,
         block_size=block_size,
+        gaussian_sigma=gaussian_sigma,
     )
 
 
@@ -1057,6 +1101,7 @@ def make_hic_map_from_trajectories(
     outdir: str,
     *,
     contact_radius: float = 2.5,
+    gaussian_sigma=None,
     frame_start: int = 0,
     frame_stop=None,
     frame_stride: int = 1,
@@ -1079,7 +1124,7 @@ def make_hic_map_from_trajectories(
     """Build a synthetic Hi-C from one or more trajectories.
 
     Pipeline:
-        1. accumulate binary contact counts at the native resolution
+        1. accumulate per-frame contact contributions at the native resolution
         2. rebin to every requested resolution
         3. write contacts.mcool (all resolutions)
         4. for each resolution: load matrix from .mcool, write bins.tsv,
@@ -1087,11 +1132,16 @@ def make_hic_map_from_trajectories(
 
     Step 4 falls back to the in-RAM matrix when export_cooler is False or
     when cooler/pandas are missing.
+
+    `gaussian_sigma` selects the contact kernel: None (or <= 0) gives the
+    binary 0/1 kernel; a positive value gives a truncated Gaussian
+    exp(-d^2 / (2 sigma^2)) for d <= contact_radius.
     """
     if not trajectory_paths:
         raise ValueError("trajectory_paths is empty")
 
     frame_stop = _normalise_optional_int(frame_stop)
+    gaussian_sigma = _normalise_optional_sigma(gaussian_sigma)
     normalize, algorithm, max_frames_per_trajectory = _validate_contact_options(
         contact_radius=float(contact_radius),
         frame_start=int(frame_start),
@@ -1135,8 +1185,10 @@ def make_hic_map_from_trajectories(
     frames_per_trajectory: list[int] = []
     selected_frame_indices: list[list[int]] = []
 
+    kernel_label = "binary" if gaussian_sigma is None else f"gaussian sigma_g={gaussian_sigma:g} sigma"
     print(
-        f"[hic] building aggregated binary Hi-C from {len(trajectory_paths)} trajectory file(s), "
+        f"[hic] building aggregated Hi-C ({kernel_label}) from "
+        f"{len(trajectory_paths)} trajectory file(s), "
         f"n_chrom={n_chrom}, r_cut={float(contact_radius):g} sigma, "
         f"algorithm={algorithm_used}"
     )
@@ -1185,6 +1237,7 @@ def make_hic_map_from_trajectories(
                     block_size=int(block_size),
                     algorithm=algorithm_used,
                     include_diagonal=include_diagonal,
+                    gaussian_sigma=gaussian_sigma,
                 )
                 pairs_this_traj += int(n_pairs)
 
@@ -1330,7 +1383,8 @@ def make_hic_map_from_trajectories(
         "frame_stride": int(frame_stride),
         "max_frames_per_trajectory": max_frames_per_trajectory,
         "contact_radius": float(contact_radius),
-        "contact_kernel": "binary",
+        "contact_kernel": "binary" if gaussian_sigma is None else "gaussian",
+        "gaussian_sigma": None if gaussian_sigma is None else float(gaussian_sigma),
         "ignore_diagonal": bool(ignore_diagonal),
         "ignore_neighbors": int(ignore_neighbors),
         "normalize": normalize,
@@ -1368,6 +1422,7 @@ def make_hic_from_directory(sim_dir: str):
             metadata_path=metadata_path,
             outdir=sim_dir,
             contact_radius=float(ptc.hic_contact_radius),
+            gaussian_sigma=getattr(ptc, "hic_gaussian_sigma", None),
             frame_start=int(ptc.hic_frame_start),
             frame_stop=ptc.hic_frame_stop,
             frame_stride=int(ptc.hic_frame_stride),

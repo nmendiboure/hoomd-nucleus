@@ -471,12 +471,21 @@ contribute
 
 $$
 K(d_{ij}) = \mathbf{1}\!\left[d_{ij} \le r_\mathrm{contact}\right]
+\quad\text{(default)}
 $$
 
-where $r_\mathrm{contact}=$ `hic_contact_radius`. Each frame contributes
-exactly 0 or 1 per pair, so the accumulated matrix is the integer count
-of frames in which beads $i$ and $j$ were within $r_\mathrm{contact}$ of
-each other (no Gaussian smoothing). Truncation at
+or, when `hic_gaussian_sigma` is set to a positive value $\sigma_g$,
+
+$$
+K(d_{ij}) = \exp\!\left(-\frac{d_{ij}^2}{2\sigma_g^2}\right)\,
+\mathbf{1}\!\left[d_{ij} \le r_\mathrm{contact}\right]
+$$
+
+where $r_\mathrm{contact}=$ `hic_contact_radius`. With the binary kernel
+each frame contributes exactly 0 or 1 per pair; with the truncated
+Gaussian kernel each pair contributes a continuous weight in $(0, 1]$,
+which densifies single-replicate maps (recommended when the number of
+saved frames per replicate is small). Truncation at
 $r_\mathrm{cut} \sim 2.5$–$3.0\,\sigma$ matches sparse yeast Hi-C
 statistics.
 
@@ -640,7 +649,8 @@ WCA reduced units, FIRE internals, and YAML syntax knobs are omitted
 
 | Parameter | Default | Effect |
 |---|---|---|
-| `hic_contact_radius` | 2.5 | Hard cutoff radius (σ); pair counts +1 per frame inside |
+| `hic_contact_radius` | 2.5 | Hard cutoff radius (σ); upper bound on K(d) |
+| `hic_gaussian_sigma` | `null` | `null` = binary K(d)=1 inside r_cut; positive = truncated Gaussian exp(-d²/(2σ²)) |
 | `hic_ignore_neighbors` | 1 | Exclude diagonal+1 |
 | `hic_normalize` | `probability` | Or `counts` |
 

@@ -135,6 +135,11 @@ class Protocol:
         # Synthetic Hi-C postprocessing
         self.hic_enable = True
         self.hic_contact_radius = 2.5
+        # Optional Gaussian smoothing kernel exp(-d^2 / (2 sigma^2)) inside
+        # hic_contact_radius. None (or <= 0) disables it and falls back to a
+        # binary 0/1 kernel. Useful to densify single-replicate maps without
+        # increasing frame count.
+        self.hic_gaussian_sigma = None
         self.hic_frame_start = 0
         self.hic_frame_stop = None
         self.hic_frame_stride = 1
@@ -369,6 +374,8 @@ class Protocol:
             raise ValueError("hic_frame_stride must be >= 1")
         if float(self.hic_contact_radius) <= 0.0:
             raise ValueError("hic_contact_radius must be > 0")
+        if self.hic_gaussian_sigma is not None and float(self.hic_gaussian_sigma) <= 0.0:
+            raise ValueError("hic_gaussian_sigma must be null or > 0")
         if int(self.hic_ignore_neighbors) < 0:
             raise ValueError("hic_ignore_neighbors must be >= 0")
         if str(self.hic_normalize).lower() not in {"counts", "probability"}:
@@ -431,6 +438,7 @@ class Protocol:
             "production_overwrite",
             "hic_enable",
             "hic_contact_radius",
+            "hic_gaussian_sigma",
             "hic_frame_start",
             "hic_frame_stop",
             "hic_frame_stride",
