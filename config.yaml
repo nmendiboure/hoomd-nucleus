@@ -3,7 +3,7 @@
 # WCA / FIRE / metadata sections are usually left at their defaults.
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
-seed:                  40
+seed:                  42
 bin_size:              5000      # bp / bead
 
 # Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
@@ -18,7 +18,12 @@ nucleus_phi:           0.10
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
-rabl_cen_shell:        8.0       # initial centromere shell around the SPB
+# Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
+# SPB. Keep this close to r0_cen_spb (= bond rest length, default 3.0): a much
+# wider shell starts the cen_spb harmonic bonds in a heavily stretched state
+# and the chains attached to the centromeres can punch through the wall during
+# FIRE. The build clamps the effective r_max to r0_cen_spb + 2.
+rabl_cen_shell:        5.0       # initial centromere shell around the SPB
 blender:               true
 notice_level:          2
 device:                cpu    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
@@ -37,7 +42,7 @@ nucleolus_c:                14.0
 #              forces; chromatin exclusion via WCA cores).
 # 'field'    : analytic NuclearFields Custom CPU force (rDNA anchor inside
 #              the ellipsoid + chromatin exclusion outside). No filler beads.
-nucleole_type:  scaffold
+nucleole_type:  field
 
 # Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
 nucleolar_scaffold_count:      auto    # 'auto' or integer
@@ -127,7 +132,7 @@ nlist_buffer:          0.8
 dt_langevin:            0.005
 n_run_steps:          500_000
 run_dump_period:       10_000
-production_replicates:     25
+production_replicates:     1
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────

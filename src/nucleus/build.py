@@ -559,7 +559,26 @@ def set_chromosomes(protocol, npz_path=None):
     # --- Chromosome arms (bridged Brownian walks) -------------------------
     chr_order = sorted(range(gn.N_CHR), key=lambda c: -l_poly[c])
     cen_shell_min = 0.5
-    cen_shell_max = float(protocol.rabl_cen_shell)
+    # Clamp the cen-SPB placement shell so the cen_spb harmonic bond is not
+    # initialised in a >>r0 stretched state. Otherwise FIRE has to relax 16
+    # simultaneously stretched k=k_cen_spb springs while the bulk is capped at
+    # fire_max_displacement -- in practice the chains attached to the
+    # centromeres get dragged so violently that a bead can punch through the
+    # ForceShiftedLJ wall and exit the simulation box.
+    r0_cs = float(protocol.r0_cen_spb)
+    rabl_max = float(protocol.rabl_cen_shell)
+    # Headroom of 2 sigma above r0 keeps the placement geometrically robust
+    # (the SPB pole has telomeres + nucleus wall nearby) while keeping the
+    # initial cen-SPB stretch below 2 sigma -- well within FIRE's relaxation
+    # capacity at fire_max_displacement=0.05.
+    cen_shell_max = min(rabl_max, r0_cs + 2.0)
+    if rabl_max > cen_shell_max + 1e-6:
+        warn("build",
+             f"rabl_cen_shell={rabl_max:.2f} >> r0_cen_spb={r0_cs:.2f}: "
+             f"clamping centromere placement shell to r_max={cen_shell_max:.2f} "
+             f"to avoid initially stretched cen_spb bonds (which can punch "
+             f"chromatin beads through the wall during FIRE). Lower "
+             f"rabl_cen_shell in config to silence this warning.")
 
     for c in chr_order:
         n = int(l_poly[c])
