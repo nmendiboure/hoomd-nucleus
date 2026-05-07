@@ -14,7 +14,7 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.09
+nucleus_phi:           0.12
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
@@ -45,7 +45,7 @@ nucleolus_c:                14.0
 # and the nucleolar anchor field with the genomic rDNA chain. The
 # analytical exclusion field still keeps non-nucleolar chromatin outside.
 nucleolar_copies_count:      auto    # 'auto' or integer
-nucleolar_copies_occupancy:  0.18    # target |rdna| / |S_nuc| if auto
+nucleolar_copies_occupancy:  0.15    # target |rdna| / |S_nuc| if auto
 
 # ─── Initial off-lattice placement ────────────────── [rarely changed] ─────
 # Brownian-bridge builder: each arm is grown between two pre-placed anchors
@@ -116,8 +116,8 @@ dt_fire:               0.0005
 force_fire:            true
 fire_tol:              1.0e-2
 fire_max_displacement: 0.05
-n_fire_core_blocks:    40
-n_fire_full_blocks:    40
+n_fire_core_blocks:    25
+n_fire_full_blocks:    25
 n_fire_steps:          1000
 fire_dump_period:      5000
 
@@ -128,9 +128,9 @@ fire_dump_period:      5000
 nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
-dt_langevin:            0.005
-n_run_steps:          500_000
-run_dump_period:        5_000
+dt_langevin:             0.01
+n_run_steps:          250_000
+run_dump_period:        2_500
 production_replicates:     1
 production_overwrite:    true
 
