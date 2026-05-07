@@ -206,3 +206,27 @@ hic_compute_ps:            true
 # per-block mean. Highlights centromere/telomere clustering and inter-arm
 # structure that the raw heatmap hides under the diagonal.
 hic_plot_oe:               true
+
+# ─── Hi-C matrix balancing (ICE) ─────────────────────────── [tunable] ────
+# Iterative correction (Imakaev 2012) via cooler.balance_cooler. Each row/col
+# is iteratively rescaled until all valid marginals match a constant total.
+# Bins with too few non-zero pixels (min_nnz) or whose marginal lies more than
+# `mad_max` MADs below the median are flagged as bad and stored as NaN
+# weights — this is what causes hot pathological rows like the rDNA bins on
+# chr XII to drop out of the displayed map (matching the white stripe in
+# experimental cool files where rDNA repeats are unmappable).
+#
+# When enabled, two heatmaps are produced per resolution:
+#     map_<res>_raw.{png,pdf}        unbalanced counts (current behaviour)
+#     map_<res>_balanced.{png,pdf}   ICE-corrected, bad bins as NaN -> white
+#
+# Balancing requires hic_export_cooler=true (the cooler is the canonical
+# matrix store). If the cooler export is disabled balancing is auto-skipped
+# with a warning.
+hic_balance_enable:        true
+hic_balance_mad_max:       5         # exclude bins > mad_max MADs below the median marginal
+hic_balance_min_nnz:       10        # exclude bins with fewer non-zero pixels than this
+hic_balance_ignore_diags:  2         # diagonals masked from the balancing fit
+hic_balance_tol:           1.0e-5    # ICE convergence tolerance
+hic_balance_max_iters:     200       # ICE iteration cap
+hic_balance_cis_only:      false     # restrict balancing to intra-chromosomal blocks

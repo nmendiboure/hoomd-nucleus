@@ -620,17 +620,20 @@ def _export_mcool(
     return written
 
 
-def _load_counts_from_mcool(mcool_path: str, resolution: int):
-    """Read a dense symmetric count matrix and the l_poly back from a cooler.
+def _load_counts_from_mcool(mcool_path: str, resolution: int, *, balanced: bool = False):
+    """Read a dense symmetric matrix and the l_poly back from a cooler.
 
-    Returns (matrix_float64, l_poly_int32). Values are the raw counts written
-    by `_export_mcool` (no balancing applied; balance=False).
+    Returns (matrix_float64, l_poly_int32). When `balanced` is False the
+    values are the raw counts written by `_export_mcool`. When `balanced`
+    is True the values are `weight[i] * weight[j] * count[i,j]`, with bad
+    bins propagating as NaN; `_balance_mcool_resolution` must have been
+    called first to populate the `weight` column.
     """
     if not _HAS_COOLER:
         raise RuntimeError("reading from a .mcool requires the 'cooler' package")
     uri = f"{mcool_path}::resolutions/{int(resolution)}"
     c = _cooler.Cooler(uri)
-    matrix = np.asarray(c.matrix(balance=False, sparse=False)[:], dtype=np.float64)
+    matrix = np.asarray(c.matrix(balance=bool(balanced), sparse=False)[:], dtype=np.float64)
     bins = c.bins()[:]
     # bins.chrom can be a categorical; group by chromosome to recover l_poly.
     chrom = np.asarray(bins["chrom"].astype(str))
@@ -638,6 +641,53 @@ def _load_counts_from_mcool(mcool_path: str, resolution: int):
     order = np.argsort(first_index)
     l_poly = counts[order].astype(np.int32)
     return matrix, l_poly
+
+
+def _balance_mcool_resolution(
+    mcool_path: str,
+    resolution: int,
+    *,
+    mad_max: int = 5,
+    min_nnz: int = 10,
+    ignore_diags: int = 2,
+    tol: float = 1.0e-5,
+    max_iters: int = 200,
+    cis_only: bool = False,
+) -> dict:
+    """Run cooler ICE balancing on one resolution of an mcool, in place.
+
+    Stores the per-bin `weight` column inside the cooler so that subsequent
+    `cooler.matrix(balance=True)` returns the bias-corrected matrix and bad
+    bins (low coverage / mad-max outliers, e.g. rDNA) appear as NaN.
+
+    Returns a small stats dict with the diagnostic information from
+    `cooler.balance_cooler` (converged, iterations, scale, ...).
+    """
+    if not _HAS_COOLER:
+        raise RuntimeError("balancing requires the 'cooler' package (pip install cooler)")
+    uri = f"{mcool_path}::resolutions/{int(resolution)}"
+    clr = _cooler.Cooler(uri)
+    weights, stats = _cooler.balance_cooler(
+        clr,
+        cis_only=bool(cis_only),
+        ignore_diags=int(ignore_diags),
+        mad_max=int(mad_max),
+        min_nnz=int(min_nnz),
+        tol=float(tol),
+        max_iters=int(max_iters),
+        rescale_marginals=True,
+        store=True,
+        store_name="weight",
+    )
+    return {
+        "uri": uri,
+        "n_bins": int(weights.size),
+        "n_bad_bins": int(np.isnan(weights).sum()),
+        "converged": bool(stats.get("converged", False)),
+        "iterations": int(stats.get("iternum", -1)),
+        "scale": float(stats.get("scale", float("nan"))),
+        "var": float(stats.get("var", float("nan"))),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -828,12 +878,16 @@ def plot_hic_map(
     bin_size: int,
     dpi: int = 300,
     formats: Iterable[str] = ("png", "pdf"),
+    title_suffix: str = "",
 ) -> list[str]:
     A, vmin, vmax, color_label = _robust_display_transform(matrix, normalize=normalize)
 
     bounds = np.concatenate([[0], np.cumsum(np.asarray(l_poly, dtype=int))])
     centers = 0.5 * (bounds[:-1] + bounds[1:])
     labels = _CHR_NAMES[:len(l_poly)]
+
+    cmap = plt.get_cmap("YlOrBr").copy()
+    cmap.set_bad("white")
 
     fig, ax = plt.subplots(figsize=(9.5, 8.5), constrained_layout=True)
     im = ax.imshow(
@@ -842,7 +896,7 @@ def plot_hic_map(
         interpolation="nearest",
         vmin=vmin,
         vmax=vmax,
-        cmap="YlOrBr",
+        cmap=cmap,
     )
     ax.grid(False)
 
@@ -856,10 +910,13 @@ def plot_hic_map(
     ax.set_yticklabels(labels)
     ax.set_xlabel("Chromosome")
     ax.set_ylabel("Chromosome")
-    ax.set_title(
-        f"Synthetic Hi-C map | {n_trajectories} trajectories | {n_frames} frames | {bin_size} bp/bead",
-        pad=10,
+    title = (
+        f"Synthetic Hi-C map | {n_trajectories} trajectories | "
+        f"{n_frames} frames | {bin_size} bp/bead"
     )
+    if title_suffix:
+        title = f"{title}\n{title_suffix}"
+    ax.set_title(title, pad=10)
 
     cbar = fig.colorbar(im, ax=ax, shrink=0.92)
     cbar.set_label(color_label)
@@ -980,13 +1037,29 @@ Layout (flat — every artefact lives directly in this directory)
                          counts under resolutions/<res>, native polymer mask
                          applied. Canonical source of every contact matrix:
                          heatmaps, O/E and P(s) plots are read back from
-                         here, never from in-memory copies.
+                         here, never from in-memory copies. When
+                         hic_balance_enable=true a per-bin `weight` column
+                         is added to each resolution by cooler.balance_cooler
+                         so that downstream tools can read the balanced
+                         matrix directly (cooler.matrix(balance=True)).
 
   map_<res>_bins.tsv     genomic interval covered by each bin at <res>
-  map_<res>.png / .pdf   chromosome-annotated heatmap at <res>
-                         (when hic_plot_enable = true). The polymer mask
-                         (hic_ignore_neighbors) is re-applied at <res>
-                         before plotting so the diagonal does not crush
+
+  map_<res>_raw.png /    raw chromosome-annotated heatmap at <res>
+  .pdf                   (when hic_plot_enable = true). Counts (or
+                         counts/n_frames if normalize=probability),
+                         polymer mask re-applied at <res> before plotting.
+
+  map_<res>_balanced     ICE-balanced heatmap at <res> (when
+  .png / .pdf            hic_balance_enable = true and an mcool was
+                         written). Bins flagged as bad by mad_max /
+                         min_nnz appear as NaN -> white (matches the
+                         experimental convention where unmappable bins
+                         are masked, e.g. the rDNA repeats on chr XII).
+
+                         The polymer mask (hic_ignore_neighbors) is
+                         re-applied at <res> before plotting so the
+                         diagonal does not crush
                          the dynamic range at coarse bin sizes.
 
   map_<res>_oe.png /     log2(observed/expected) heatmap at <res>, divergent
@@ -1051,6 +1124,8 @@ def _render_resolution(
     compute_ps: bool,
     plot_dpi: int,
     plot_formats: Iterable[str],
+    counts_balanced: np.ndarray | None = None,
+    balance_stats: dict | None = None,
 ) -> dict:
     """Render every artefact for a single resolution.
 
@@ -1059,9 +1134,12 @@ def _render_resolution(
          working copy. The mcool / source counts are not modified.
       2. Convert to display values (probability = counts / n_frames).
       3. Write `map_<res>_bins.tsv`.
-      4. Plot the raw heatmap.
-      5. Optionally plot the log2(observed/expected) heatmap.
-      6. Optionally compute and plot P(s).
+      4. Plot the raw heatmap (`map_<res>_raw`).
+      5. If `counts_balanced` is provided, plot the balanced heatmap
+         (`map_<res>_balanced`); bad bins (NaN) render as white.
+      6. Optionally plot the log2(observed/expected) heatmap (built from
+         the balanced matrix when available, otherwise from the raw one).
+      7. Optionally compute and plot P(s) on the raw matrix.
 
     The per-resolution mask is what removes the visual diagonal dominance:
     at coarse resolutions the within-bin and ±1-bin contacts are still
@@ -1083,26 +1161,76 @@ def _render_resolution(
     else:
         display_matrix = counts_masked
 
+    display_balanced: np.ndarray | None = None
+    if counts_balanced is not None:
+        bal = np.asarray(counts_balanced, dtype=np.float64).copy()
+        # Same polymer-neighbour mask as the raw matrix. The mask zeros
+        # cells; NaNs (bad bins) are left untouched and will render white.
+        _zero_polymer_neighbourhood(
+            matrix=bal,
+            l_poly=l_poly,
+            ignore_diagonal=bool(ignore_diagonal),
+            ignore_neighbors=int(ignore_neighbors),
+        )
+        if str(normalize).lower() == "probability":
+            display_balanced = bal / max(int(n_frames), 1)
+        else:
+            display_balanced = bal
+
     bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
     _write_bins_tsv(bins_path, chr_id=chr_id, typeid=typeid, bin_size=int(bin_size))
 
-    plot_paths: list[str] = []
+    raw_plot_paths: list[str] = []
+    balanced_plot_paths: list[str] = []
     if plot_enable:
-        plot_paths = plot_hic_map(
+        raw_plot_paths = plot_hic_map(
             matrix=display_matrix,
             l_poly=l_poly,
-            out_prefix=os.path.join(hic_dir, f"map_{suffix}"),
+            out_prefix=os.path.join(hic_dir, f"map_{suffix}_raw"),
             normalize=normalize,
             n_trajectories=int(n_trajectories),
             n_frames=int(n_frames),
             bin_size=int(bin_size),
             dpi=int(plot_dpi),
             formats=plot_formats,
+            title_suffix="raw counts",
         )
+
+        if display_balanced is not None:
+            n_bad = (
+                int(balance_stats.get("n_bad_bins", -1))
+                if balance_stats is not None else -1
+            )
+            converged = (
+                bool(balance_stats.get("converged", False))
+                if balance_stats is not None else False
+            )
+            bal_suffix = "ICE-balanced (cooler)"
+            if balance_stats is not None:
+                bal_suffix = (
+                    f"ICE-balanced (cooler) | {n_bad} bad bins | "
+                    f"converged={converged}"
+                )
+            balanced_plot_paths = plot_hic_map(
+                matrix=display_balanced,
+                l_poly=l_poly,
+                out_prefix=os.path.join(hic_dir, f"map_{suffix}_balanced"),
+                normalize=normalize,
+                n_trajectories=int(n_trajectories),
+                n_frames=int(n_frames),
+                bin_size=int(bin_size),
+                dpi=int(plot_dpi),
+                formats=plot_formats,
+                title_suffix=bal_suffix,
+            )
 
     oe_plot_paths: list[str] = []
     if plot_enable and plot_oe:
-        oe_matrix = _compute_oe(display_matrix, l_poly)
+        # Prefer the balanced matrix as the basis for O/E so that hot
+        # pathological rows (rDNA bins on chr XII) do not bias the
+        # per-diagonal expectation.
+        oe_basis = display_balanced if display_balanced is not None else display_matrix
+        oe_matrix = _compute_oe(oe_basis, l_poly)
         oe_plot_paths = plot_hic_oe_map(
             matrix_oe=oe_matrix,
             l_poly=l_poly,
@@ -1133,7 +1261,8 @@ def _render_resolution(
 
     return {
         "bins_path": os.path.abspath(bins_path),
-        "plot_paths": [os.path.abspath(p) for p in plot_paths],
+        "plot_paths": [os.path.abspath(p) for p in raw_plot_paths],
+        "balanced_plot_paths": [os.path.abspath(p) for p in balanced_plot_paths],
         "oe_plot_paths": [os.path.abspath(p) for p in oe_plot_paths],
         "ps_plot_paths": [os.path.abspath(p) for p in ps_plot_paths],
         "n_separations": int(n_separations),
@@ -1169,6 +1298,13 @@ def make_hic_map_from_trajectories(
     export_cooler: bool = False,
     compute_ps: bool = False,
     plot_oe: bool = False,
+    balance_enable: bool = False,
+    balance_mad_max: int = 5,
+    balance_min_nnz: int = 10,
+    balance_ignore_diags: int = 2,
+    balance_tol: float = 1.0e-5,
+    balance_max_iters: int = 200,
+    balance_cis_only: bool = False,
 ):
     """Build a synthetic Hi-C from one or more trajectories.
 
@@ -1348,6 +1484,37 @@ def make_hic_map_from_trajectories(
             for res, _uri in written:
                 print(f"[hic] wrote contacts.mcool::resolutions/{res}")
 
+    # ----- Phase 3.5: ICE balancing (per resolution, in place in the mcool)
+    # Bins flagged by the mad_max / min_nnz filters get NaN weights — this is
+    # what removes the rDNA hot rows from the displayed map without any ad-hoc
+    # masking, and it is what cooler users do on experimental Hi-C.
+    balance_stats_by_res: dict[int, dict] = {}
+    do_balance = bool(balance_enable) and (mcool_path is not None) and _HAS_COOLER
+    if bool(balance_enable) and mcool_path is None:
+        print("[hic] hic_balance_enable=true but no contacts.mcool was written; "
+              "skipping balancing (require hic_export_cooler=true).")
+    if bool(balance_enable) and not _HAS_COOLER:
+        print("[hic] hic_balance_enable=true but the 'cooler' package is missing; "
+              "skipping balancing.")
+    if do_balance:
+        for res in resolutions:
+            stats = _balance_mcool_resolution(
+                mcool_path,
+                int(res),
+                mad_max=int(balance_mad_max),
+                min_nnz=int(balance_min_nnz),
+                ignore_diags=int(balance_ignore_diags),
+                tol=float(balance_tol),
+                max_iters=int(balance_max_iters),
+                cis_only=bool(balance_cis_only),
+            )
+            balance_stats_by_res[int(res)] = stats
+            print(
+                f"[hic] balance @ {int(res):>7} bp -> "
+                f"converged={stats['converged']} iters={stats['iterations']} "
+                f"bad_bins={stats['n_bad_bins']}/{stats['n_bins']}"
+            )
+
     # ----- Phase 4: bins.tsv + heatmap (+ O/E + P(s)) per resolution --------
     # Source the count matrix from the .mcool when present so the on-disk
     # archive is the ground truth. Fall back to the in-RAM rebinned matrix
@@ -1368,6 +1535,14 @@ def make_hic_map_from_trajectories(
         chr_id_r = chr_id_by_res[int(res)]
         typeid_r = typeid_by_res[int(res)]
 
+        counts_balanced = None
+        balance_stats = None
+        if do_balance and int(res) in balance_stats_by_res:
+            counts_balanced, _ = _load_counts_from_mcool(
+                mcool_path, int(res), balanced=True,
+            )
+            balance_stats = balance_stats_by_res[int(res)]
+
         rendered = _render_resolution(
             counts=counts,
             l_poly=l_poly_r,
@@ -1385,13 +1560,17 @@ def make_hic_map_from_trajectories(
             compute_ps=bool(compute_ps),
             plot_dpi=int(plot_dpi),
             plot_formats=plot_formats,
+            counts_balanced=counts_balanced,
+            balance_stats=balance_stats,
         )
 
         tag = "native" if int(res) == int(bin_size) else "rebin"
         print(f"[hic] {tag:<6} @ {int(res):>7} bp <- {source} -> "
               f"{os.path.relpath(rendered['bins_path'], hic_dir)}")
         for p in rendered["plot_paths"]:
-            print(f"[hic]                         {os.path.relpath(p, hic_dir)}")
+            print(f"[hic]   raw              ->  {os.path.relpath(p, hic_dir)}")
+        for p in rendered["balanced_plot_paths"]:
+            print(f"[hic]   balanced         ->  {os.path.relpath(p, hic_dir)}")
         for p in rendered["oe_plot_paths"]:
             print(f"[hic]   O/E              ->  {os.path.relpath(p, hic_dir)}")
         for p in rendered["ps_plot_paths"]:
@@ -1403,7 +1582,9 @@ def make_hic_map_from_trajectories(
             "source": source,
             "bins_path": rendered["bins_path"],
             "plot_paths": rendered["plot_paths"],
+            "balanced_plot_paths": rendered["balanced_plot_paths"],
             "oe_plot_paths": rendered["oe_plot_paths"],
+            "balance_stats": balance_stats,
         })
 
         if bool(compute_ps):
@@ -1456,6 +1637,18 @@ def make_hic_map_from_trajectories(
         "algorithm": algorithm_used,
         "total_neighbor_pairs_before_polymer_mask": int(total_pairs),
         "wall_time_seconds": float(time.time() - t0_all),
+        "balance": {
+            "enabled": bool(do_balance),
+            "mad_max": int(balance_mad_max),
+            "min_nnz": int(balance_min_nnz),
+            "ignore_diags": int(balance_ignore_diags),
+            "tol": float(balance_tol),
+            "max_iters": int(balance_max_iters),
+            "cis_only": bool(balance_cis_only),
+            "stats_by_resolution": {
+                str(int(r)): s for r, s in balance_stats_by_res.items()
+            },
+        },
     }
     with open(json_path, "w") as f:
         json.dump(info, f, indent=2)
@@ -1505,6 +1698,13 @@ def make_hic_from_directory(sim_dir: str):
             export_cooler=bool(getattr(ptc, "hic_export_cooler", False)),
             compute_ps=bool(getattr(ptc, "hic_compute_ps", False)),
             plot_oe=bool(getattr(ptc, "hic_plot_oe", False)),
+            balance_enable=bool(getattr(ptc, "hic_balance_enable", False)),
+            balance_mad_max=int(getattr(ptc, "hic_balance_mad_max", 5)),
+            balance_min_nnz=int(getattr(ptc, "hic_balance_min_nnz", 10)),
+            balance_ignore_diags=int(getattr(ptc, "hic_balance_ignore_diags", 2)),
+            balance_tol=float(getattr(ptc, "hic_balance_tol", 1.0e-5)),
+            balance_max_iters=int(getattr(ptc, "hic_balance_max_iters", 200)),
+            balance_cis_only=bool(getattr(ptc, "hic_balance_cis_only", False)),
         )
 
     return make_hic_map_from_trajectories(

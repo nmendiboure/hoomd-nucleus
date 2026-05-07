@@ -185,6 +185,18 @@ class Protocol:
         self.hic_compute_ps = False
         self.hic_plot_oe = False
 
+        # Hi-C matrix balancing (ICE). Requires hic_export_cooler=true.
+        # When enabled, each resolution in the .mcool gets a `weight` column
+        # via cooler.balance_cooler and a balanced heatmap is plotted next to
+        # the raw one (map_<res>_raw and map_<res>_balanced).
+        self.hic_balance_enable = False
+        self.hic_balance_mad_max = 5
+        self.hic_balance_min_nnz = 10
+        self.hic_balance_ignore_diags = 2
+        self.hic_balance_tol = 1.0e-5
+        self.hic_balance_max_iters = 200
+        self.hic_balance_cis_only = False
+
         self._uid = 0
         self._raw_config: dict[str, Any] = {}
 
@@ -423,6 +435,22 @@ class Protocol:
         if int(self.hic_plot_dpi) <= 0:
             raise ValueError("hic_plot_dpi must be > 0")
 
+        if bool(self.hic_balance_enable):
+            if int(self.hic_balance_mad_max) < 0:
+                raise ValueError("hic_balance_mad_max must be >= 0")
+            if int(self.hic_balance_min_nnz) < 0:
+                raise ValueError("hic_balance_min_nnz must be >= 0")
+            if int(self.hic_balance_ignore_diags) < 0:
+                raise ValueError("hic_balance_ignore_diags must be >= 0")
+            if float(self.hic_balance_tol) <= 0.0:
+                raise ValueError("hic_balance_tol must be > 0")
+            if int(self.hic_balance_max_iters) <= 0:
+                raise ValueError("hic_balance_max_iters must be > 0")
+            if not bool(self.hic_export_cooler):
+                warn("hic",
+                     "hic_balance_enable=true requires hic_export_cooler=true; "
+                     "balancing will be skipped.")
+
         # hic_rebin: each target must be a multiple of bin_size and >= bin_size.
         bin_size = int(self.bin_size)
         for target in self.hic_rebin:
@@ -492,6 +520,13 @@ class Protocol:
             "hic_export_cooler",
             "hic_compute_ps",
             "hic_plot_oe",
+            "hic_balance_enable",
+            "hic_balance_mad_max",
+            "hic_balance_min_nnz",
+            "hic_balance_ignore_diags",
+            "hic_balance_tol",
+            "hic_balance_max_iters",
+            "hic_balance_cis_only",
         }
         payload = {
             k: v for k, v in self.__dict__.items()
