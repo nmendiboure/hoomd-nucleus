@@ -385,16 +385,24 @@ def _relax_overlaps(positions, mobile_lo, mobile_hi, R_clip, target_sep,
 
 
 # ---------------------------------------------------------------------------
-# Scaffold beads (nucleole_type='scaffold' only)
+# Off-chain rDNA copies (volumetric tandem-array model)
 # ---------------------------------------------------------------------------
 
-def _resolve_scaffold_count(protocol, n_rdna_chain, nuc_axes, R):
-    raw = protocol.nucleolar_scaffold_count
+def _resolve_rdna_copies_count(protocol, n_rdna_chain, nuc_axes, R):
+    """Number of off-chain rDNA copies filling the nucleolar ellipsoid.
+
+    Copies are typed `rdna`, contribute to Hi-C signal (folded onto the
+    chr XII rDNA bins via bead_to_matrix), and are placed inside the
+    ellipsoid with the same WCA exclusion as chromatin. The genomic rDNA
+    chain already in the ellipsoid is subtracted from the target so the
+    total nucleolar bead count matches the requested occupancy.
+    """
+    raw = protocol.nucleolar_copies_count
     if isinstance(raw, str) and raw.lower() == "auto":
         # Approximate the number of unit-sigma "sites" inside the ellipsoid
         # by its volume; scale by the requested occupancy.
         vol = (4.0 / 3.0) * math.pi * float(nuc_axes[0]) * float(nuc_axes[1]) * float(nuc_axes[2])
-        target_particles = int(round(float(protocol.nucleolar_scaffold_occupancy) * vol))
+        target_particles = int(round(float(protocol.nucleolar_copies_occupancy) * vol))
         return max(0, target_particles - int(n_rdna_chain))
     return int(raw)
 
@@ -421,8 +429,8 @@ def _sample_inside_ellipsoid(n_points, center, axes, R_clip, hash_, min_sep,
             break
         else:
             raise RuntimeError(
-                f"[build] cannot place scaffold bead {k}/{n_points}. "
-                "Lower nucleolar_scaffold_occupancy or enlarge the ellipsoid."
+                f"[build] cannot place rDNA copy {k}/{n_points}. "
+                "Lower nucleolar_copies_occupancy or enlarge the ellipsoid."
             )
     return out
 
@@ -494,15 +502,11 @@ def set_chromosomes(protocol, npz_path=None):
     inv_axes = 1.0 / np.asarray(nuc_axes, dtype=float)
     ellipsoid = {"center": nuc_center, "inv_axes": inv_axes}
 
-    if str(getattr(protocol, "nucleole_type", "scaffold")).lower() == "field":
-        n_scaffold = 0
-    else:
-        n_scaffold = _resolve_scaffold_count(protocol, n_rdna_chain, nuc_axes, R)
-        if n_scaffold < 0:
-            raise RuntimeError(f"[build] nucleolar scaffold count must be >= 0, got {n_scaffold}")
-    protocol.nucleolar_scaffold_count = int(n_scaffold)
+    n_rdna_copies = _resolve_rdna_copies_count(protocol, n_rdna_chain, nuc_axes, R)
+    if n_rdna_copies < 0:
+        raise RuntimeError(f"[build] rDNA copy count must be >= 0, got {n_rdna_copies}")
 
-    spb_idx = n_chrom + n_scaffold
+    spb_idx = n_chrom + n_rdna_copies
     n_total = spb_idx + 1
     positions = np.zeros((n_total, 3), dtype=float)
 
@@ -686,27 +690,27 @@ def set_chromosomes(protocol, npz_path=None):
         if n > 1e-12:
             positions[gid_i] = p * (R_telo / n)
 
-    # --- Non-genomic nucleolar scaffold (deferred so it does not crowd  ---
-    # --- the rDNA chain or compete with bridges for surface space)     ---
-    if n_scaffold > 0:
+    # --- Off-chain rDNA copies (deferred so they do not crowd the rDNA  --
+    # --- chain or compete with bridges for surface space)               --
+    if n_rdna_copies > 0:
         # _relax_overlaps moved chromatin in-place but the spatial hash still
         # holds the *pre-relax* positions, so sampling against this stale
-        # index would let scaffolds land on top of chromatin beads (we have
-        # observed scaffold-chromatin overlaps as small as 0.3 sigma, which
-        # FIRE cannot recover from -- the scaffold ends up ejected from the
+        # index would let copies land on top of chromatin beads (we have
+        # observed rDNA-chromatin overlaps as small as 0.3 sigma, which
+        # FIRE cannot recover from -- the copy ends up ejected from the
         # box). Rebuild the hash from current positions before placement.
         hash_ = _SpatialHash(cell_size=min_sep)
         hash_.add(spb_pos)
         for k in range(n_chrom):
             hash_.add(positions[k])
-        scaffold_pts = _sample_inside_ellipsoid(
-            n_scaffold, nuc_center, nuc_axes, R_clip, hash_, min_sep, rng,
+        copy_pts = _sample_inside_ellipsoid(
+            n_rdna_copies, nuc_center, nuc_axes, R_clip, hash_, min_sep, rng,
         )
-        positions[n_chrom:n_chrom + n_scaffold] = scaffold_pts
+        positions[n_chrom:n_chrom + n_rdna_copies] = copy_pts
 
     # Final clip to the nucleus interior (defensive: walks already keep
     # positions inside R - 1, but the small WCA buffer matters at production).
-    n_mobile = n_chrom + n_scaffold
+    n_mobile = n_chrom + n_rdna_copies
     radii = np.linalg.norm(positions[:n_mobile], axis=1, keepdims=True)
     clip = R - 1.2
     too_far = radii > clip
@@ -716,11 +720,11 @@ def set_chromosomes(protocol, npz_path=None):
         )
 
     # --- Particle arrays ---------------------------------------------------
-    scaffold_typeid = gn.BEAD_TYPES.index("nuc_scaffold")
+    rdna_typeid = gn.BEAD_TYPES.index("rdna")
     spb_typeid = gn.BEAD_TYPES.index("spb")
     ptypeid = np.concatenate([
         typeid,
-        np.full(n_scaffold, scaffold_typeid, dtype=np.int32),
+        np.full(n_rdna_copies, rdna_typeid, dtype=np.int32),
         np.array([spb_typeid], dtype=np.int32),
     ]).astype(np.uint32)
     mass = np.ones(n_total) * float(protocol.lj_mass)
@@ -776,7 +780,7 @@ def set_chromosomes(protocol, npz_path=None):
     frame.pairs.group = []
 
     # --- Diagnostics ------------------------------------------------------
-    scaffold_ids = np.arange(n_chrom, n_chrom + n_scaffold, dtype=np.int32)
+    rdna_copy_ids = np.arange(n_chrom, n_chrom + n_rdna_copies, dtype=np.int32)
     rdna_pos_arr = positions[rdna_ids]
     rdna_centroid = rdna_pos_arr.mean(axis=0)
     rdna_rg = float(np.sqrt(((rdna_pos_arr - rdna_centroid) ** 2).sum(axis=1).mean()))
@@ -784,7 +788,7 @@ def set_chromosomes(protocol, npz_path=None):
     bond_lens = np.linalg.norm(bond_vec, axis=1)
 
     info("build",
-         f"{n_total} particles ({n_chrom} chromatin + {n_scaffold} scaffold + 1 spb)")
+         f"{n_total} particles ({n_chrom} chromatin + {n_rdna_copies} rdna_copies + 1 spb)")
     info("build",
          f"nucleolus {100 * nuc_frac:.1f}% "
          f"(axes {nuc_axes[0]:.1f}/{nuc_axes[1]:.1f}/{nuc_axes[2]:.1f}) "
@@ -793,6 +797,19 @@ def set_chromosomes(protocol, npz_path=None):
          f"{len(bonds_group)} bonds | {len(angles_group)} angles "
          f"| init bond mean {bond_lens.mean():.2f} sigma "
          f"(max {bond_lens.max():.2f})")
+
+    # --- Hi-C bead-to-matrix mapping --------------------------------------
+    # Off-chain rDNA copies have no native row/column in the genomic
+    # (n_chrom, n_chrom) Hi-C matrix. We fold each copy onto one of the
+    # genomic rDNA bin indices (round-robin → uniform distribution across
+    # the rDNA window). Hi-C accumulation uses this map to redirect
+    # contacts involving copies onto the chr XII rDNA rows/columns. For
+    # genomic beads the mapping is identity.
+    bead_to_matrix = np.arange(n_chrom + n_rdna_copies, dtype=np.int32)
+    if n_rdna_copies > 0 and len(rdna_ids) > 0:
+        rdna_global = np.asarray(rdna_ids, dtype=np.int32)
+        copy_map = rdna_global[np.arange(n_rdna_copies, dtype=np.int32) % len(rdna_global)]
+        bead_to_matrix[n_chrom:n_chrom + n_rdna_copies] = copy_map
 
     if npz_path:
         np.savez(
@@ -804,10 +821,11 @@ def set_chromosomes(protocol, npz_path=None):
             cen_ids=cen_ids,
             telo_ids=telo_ids,
             rdna_ids=rdna_ids,
-            scaffold_ids=scaffold_ids,
+            rdna_copy_ids=rdna_copy_ids,
+            bead_to_matrix=bead_to_matrix,
             spb_idx=np.int32(spb_idx),
             n_chrom=np.int32(n_chrom),
-            n_nucleolar_scaffold=np.int32(n_scaffold),
+            n_rdna_copies=np.int32(n_rdna_copies),
             bonds_group=bonds_group,
             bonds_typeid=bonds_typeid,
             bonds_types=np.array(bond_types),

@@ -62,19 +62,20 @@ CEN_POS_BP = [
 # and confined to the nucleolus. The rest of the right arm
 # (RDNA_END_BP -> end of chr XII) is normal chromatin, free in the
 # nucleoplasm. The biological rDNA array contains ~150 tandem copies of the
-# annotated unit; that volumetric multiplicity is represented separately by
-# non-genomic "nuc_scaffold" beads (count adjusted in build.py to fill the
-# nucleolar ellipsoid), not by inflating the genomic rDNA chain.
+# annotated unit. The active fraction in G2/M (~150 kb of effective array)
+# is represented by the genomic chain below; the remaining volumetric
+# multiplicity is added by off-chain rDNA copies (typed `rdna`, no backbone
+# bonds, contribute to Hi-C signal at the chr XII rDNA bins); see build.py.
 RDNA_CHR_IDX = 11
-RDNA_START_BP = 450000
-RDNA_END_BP = 490000
+RDNA_START_BP = 450_000
+RDNA_END_BP = 470_000
 
 # ---------------------------------------------------------------------------
 # Bead types (order matters: used as HOOMD type indices)
 # ---------------------------------------------------------------------------
-BEAD_TYPES = ["dna", "cen", "telo", "rdna", "nuc_scaffold", "spb"]
+BEAD_TYPES = ["dna", "cen", "telo", "rdna", "spb"]
 CHROMATIN_TYPES = ["dna", "cen", "telo", "rdna"]
-NUCLEOLAR_TYPES = ["rdna", "nuc_scaffold"]
+NUCLEOLAR_TYPES = ["rdna"]
 NON_NUCLEOLAR_CHROMATIN_TYPES = ["dna", "cen", "telo"]
 
 

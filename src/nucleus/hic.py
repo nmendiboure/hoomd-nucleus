@@ -158,6 +158,8 @@ def _load_metadata(metadata_path: str, bin_size=None):
     else:
         raise ValueError("configuration.npz must contain n_chrom or chr_id")
 
+    n_rdna_copies = int(meta["n_rdna_copies"]) if "n_rdna_copies" in meta.files else 0
+
     if "l_poly" not in meta.files:
         raise ValueError("configuration.npz must contain l_poly")
     l_poly = np.asarray(meta["l_poly"], dtype=np.int32)
@@ -172,6 +174,11 @@ def _load_metadata(metadata_path: str, bin_size=None):
     else:
         typeid = np.full(n_chrom, gn.BEAD_TYPES.index("dna"), dtype=np.int32)
 
+    if "bead_to_matrix" in meta.files:
+        bead_to_matrix = np.asarray(meta["bead_to_matrix"], dtype=np.int64)
+    else:
+        bead_to_matrix = None
+
     if bin_size is None:
         if "bin_size" in meta.files:
             bin_size = int(meta["bin_size"])
@@ -180,9 +187,11 @@ def _load_metadata(metadata_path: str, bin_size=None):
 
     return {
         "n_chrom": n_chrom,
+        "n_rdna_copies": n_rdna_copies,
         "l_poly": l_poly,
         "chr_id": chr_id,
         "typeid": typeid,
+        "bead_to_matrix": bead_to_matrix,
         "bin_size": int(bin_size),
     }
 
@@ -288,30 +297,44 @@ def _accumulate_frame_contacts_sparse(
     contact_radius: float,
     gaussian_sigma: float | None = None,
     include_diagonal: bool = False,
+    bead_to_matrix: np.ndarray | None = None,
 ):
     """Sparse contact accumulation using a spatial neighbour search.
 
     If `gaussian_sigma` is None, each pair (i, j) inside `contact_radius`
     contributes exactly +1 (binary kernel). Otherwise each pair contributes
     exp(-d^2 / (2 sigma^2)) (truncated Gaussian kernel).
+
+    `bead_to_matrix` (optional) redirects each particle index in `pos` onto
+    a row/column of `acc`. Used to fold off-chain rDNA copies onto the chr
+    XII rDNA bins; pairs whose remapped indices coincide are treated as
+    self-contacts and zeroed by `_zero_polymer_neighbourhood` later.
     """
     tree = cKDTree(pos)
     pairs = _query_pairs(tree, radius=float(contact_radius))
 
     if include_diagonal:
-        idx = np.arange(pos.shape[0])
-        acc[idx, idx] += 1.0
+        if bead_to_matrix is None:
+            idx = np.arange(pos.shape[0])
+        else:
+            idx = np.asarray(bead_to_matrix)
+        np.add.at(acc, (idx, idx), 1.0)
 
     if len(pairs) == 0:
         return 0
 
-    i = pairs[:, 0]
-    j = pairs[:, 1]
+    pi = pairs[:, 0]
+    pj = pairs[:, 1]
+    if bead_to_matrix is None:
+        i, j = pi, pj
+    else:
+        i = bead_to_matrix[pi]
+        j = bead_to_matrix[pj]
     if gaussian_sigma is None:
         np.add.at(acc, (i, j), 1.0)
         np.add.at(acc, (j, i), 1.0)
     else:
-        diff = pos[i] - pos[j]
+        diff = pos[pi] - pos[pj]
         d2 = np.einsum("ij,ij->i", diff, diff, optimize=True)
         values = np.exp(-d2 / (2.0 * float(gaussian_sigma) ** 2))
         np.add.at(acc, (i, j), values)
@@ -325,12 +348,18 @@ def _accumulate_frame_contacts_dense(
     contact_radius: float,
     block_size: int,
     gaussian_sigma: float | None = None,
+    bead_to_matrix: np.ndarray | None = None,
 ):
     """Dense all-vs-all contact accumulation (compatibility fallback).
 
     If `gaussian_sigma` is None, a pair within `contact_radius` contributes
     +1 (binary kernel). Otherwise it contributes exp(-d^2 / (2 sigma^2))
     (truncated Gaussian kernel).
+
+    `bead_to_matrix` (optional) maps each row of `pos` onto a row/column of
+    `acc`. When the map is identity (the default), the block writes go
+    directly into `acc[i0:i1, j0:j1]` (fast path). When a remap is in
+    effect, blocks are scattered through np.add.at instead.
     """
     n = pos.shape[0]
     r2_cut = float(contact_radius) ** 2
@@ -339,6 +368,10 @@ def _accumulate_frame_contacts_dense(
         if gaussian_sigma is not None
         else None
     )
+
+    use_remap = bead_to_matrix is not None
+    if use_remap:
+        bead_to_matrix = np.asarray(bead_to_matrix, dtype=np.int64)
 
     for i0 in range(0, n, block_size):
         i1 = min(i0 + block_size, n)
@@ -356,11 +389,24 @@ def _accumulate_frame_contacts_dense(
                 values = np.exp(-d2 * inv_two_sigma2)
                 values[d2 > r2_cut] = 0.0
 
-            if i0 == j0:
-                acc[i0:i1, j0:j1] += values
-            else:
-                acc[i0:i1, j0:j1] += values
-                acc[j0:j1, i0:i1] += values.T
+            if not use_remap:
+                if i0 == j0:
+                    acc[i0:i1, j0:j1] += values
+                else:
+                    acc[i0:i1, j0:j1] += values
+                    acc[j0:j1, i0:i1] += values.T
+                continue
+
+            # Remap path: scatter the block onto the (n_chrom, n_chrom)
+            # genomic matrix.
+            ii, jj = np.meshgrid(
+                bead_to_matrix[i0:i1],
+                bead_to_matrix[j0:j1],
+                indexing="ij",
+            )
+            np.add.at(acc, (ii.ravel(), jj.ravel()), values.ravel())
+            if i0 != j0:
+                np.add.at(acc, (jj.ravel(), ii.ravel()), values.T.ravel())
 
     return n * (n + 1) // 2
 
@@ -373,6 +419,7 @@ def _accumulate_frame_contacts(
     algorithm: str,
     include_diagonal: bool,
     gaussian_sigma: float | None = None,
+    bead_to_matrix: np.ndarray | None = None,
 ):
     if algorithm == "sparse":
         return _accumulate_frame_contacts_sparse(
@@ -381,6 +428,7 @@ def _accumulate_frame_contacts(
             contact_radius=contact_radius,
             gaussian_sigma=gaussian_sigma,
             include_diagonal=include_diagonal,
+            bead_to_matrix=bead_to_matrix,
         )
     return _accumulate_frame_contacts_dense(
         acc=acc,
@@ -388,6 +436,7 @@ def _accumulate_frame_contacts(
         contact_radius=contact_radius,
         block_size=block_size,
         gaussian_sigma=gaussian_sigma,
+        bead_to_matrix=bead_to_matrix,
     )
 
 
@@ -1159,13 +1208,26 @@ def make_hic_map_from_trajectories(
 
     meta = _load_metadata(metadata_path, bin_size=bin_size)
     n_chrom = int(meta["n_chrom"])
+    n_rdna_copies = int(meta.get("n_rdna_copies", 0) or 0)
     l_poly = np.asarray(meta["l_poly"], dtype=np.int32)
     chr_id = np.asarray(meta["chr_id"], dtype=np.int32)
     typeid = np.asarray(meta["typeid"], dtype=np.int32)
+    bead_to_matrix = meta.get("bead_to_matrix")
     bin_size = int(meta["bin_size"])
 
     if int(l_poly.sum()) != n_chrom:
         raise ValueError(f"Inconsistent metadata: sum(l_poly)={int(l_poly.sum())}, n_chrom={n_chrom}")
+
+    # Total number of chromatin beads to read from each frame: genomic
+    # chain plus any off-chain rDNA copies. Off-chain copies live in
+    # particle indices [n_chrom, n_chrom + n_rdna_copies); the
+    # `bead_to_matrix` map redirects their contacts onto chr XII rDNA bins.
+    n_total_chrom = int(n_chrom + n_rdna_copies)
+    if bead_to_matrix is not None and bead_to_matrix.shape[0] != n_total_chrom:
+        raise ValueError(
+            f"bead_to_matrix has length {bead_to_matrix.shape[0]} but expected "
+            f"n_chrom + n_rdna_copies = {n_total_chrom}"
+        )
 
     rebin_targets = sorted({int(x) for x in (rebin or [])})
     for target in rebin_targets:
@@ -1224,12 +1286,13 @@ def make_hic_map_from_trajectories(
             pairs_this_traj = 0
             for k, frame_idx in enumerate(indices, start=1):
                 frame = traj[frame_idx]
-                if frame.particles.N < n_chrom:
+                if frame.particles.N < n_total_chrom:
                     raise ValueError(
                         f"Frame {frame_idx} in {trajectory_path} has {frame.particles.N} particles, "
-                        f"but metadata expects at least {n_chrom} genomic beads"
+                        f"but metadata expects at least {n_total_chrom} chromatin beads "
+                        f"(n_chrom={n_chrom} + n_rdna_copies={n_rdna_copies})"
                     )
-                pos = np.asarray(frame.particles.position[:n_chrom], dtype=np.float32)
+                pos = np.asarray(frame.particles.position[:n_total_chrom], dtype=np.float32)
                 n_pairs = _accumulate_frame_contacts(
                     acc=contact_sum,
                     pos=pos,
@@ -1238,6 +1301,7 @@ def make_hic_map_from_trajectories(
                     algorithm=algorithm_used,
                     include_diagonal=include_diagonal,
                     gaussian_sigma=gaussian_sigma,
+                    bead_to_matrix=bead_to_matrix,
                 )
                 pairs_this_traj += int(n_pairs)
 

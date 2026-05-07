@@ -105,19 +105,18 @@ def _make_wall_force(ptc):
 def _make_custom_fields(ptc):
     """Return the native ellipsoidal confinement force, or [] if off.
 
-    Implemented by the hoomd_ellipsoid C++/CUDA plugin; same physics as the
-    legacy NuclearFields Python force, no per-step Python overhead.
+    Implemented by the hoomd_ellipsoid C++/CUDA plugin: an analytical
+    anchor that pulls rDNA-typed beads (genomic chain + off-chain copies)
+    into the nucleolar ellipsoid, plus an exclusion potential that pushes
+    the rest of the chromatin out.
 
     Telomere confinement is not a field anymore: telomeres run on a
     hoomd.md.manifold.Sphere via rattle integrators (see _telomere_manifold).
     """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
-    mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
 
     nucleolar_k = float(ptc.nucleolar_field_k)
-    # In scaffold mode, WCA cores of the scaffold beads handle chromatin
-    # exclusion from the nucleolar ellipsoid; the exclusion field is off.
-    exclusion_k = float(ptc.nucleolus_exclusion_k) if mode == "field" else 0.0
+    exclusion_k = float(ptc.nucleolus_exclusion_k)
 
     if nucleolar_k <= 0.0 and exclusion_k <= 0.0:
         return []
@@ -558,24 +557,17 @@ def _log_protocol_summary(ptc, outdir: str):
         f"production per cell: {int(ptc.n_run_steps)} steps | dt={float(ptc.dt_langevin):g} | "
         f"reduced time={_production_clock_text(ptc)}",
     )
-    mode = str(getattr(ptc, "nucleole_type", "scaffold")).lower()
-    if mode == "scaffold":
-        scaffold_str = (
-            str(ptc.nucleolar_scaffold_count)
-            if isinstance(ptc.nucleolar_scaffold_count, str)
-            else str(int(ptc.nucleolar_scaffold_count))
-        )
-        info(
-            "run",
-            f"nucleolus: mode=scaffold | count={scaffold_str} | "
-            f"anchor_k={float(ptc.nucleolar_field_k):g}",
-        )
-    else:
-        info(
-            "run",
-            f"nucleolus: mode=field | anchor_k={float(ptc.nucleolar_field_k):g} | "
-            f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
-        )
+    copies_str = (
+        str(ptc.nucleolar_copies_count)
+        if isinstance(ptc.nucleolar_copies_count, str)
+        else str(int(ptc.nucleolar_copies_count))
+    )
+    info(
+        "run",
+        f"nucleolus: rdna_copies={copies_str} | "
+        f"anchor_k={float(ptc.nucleolar_field_k):g} | "
+        f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
+    )
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 
 

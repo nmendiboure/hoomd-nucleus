@@ -45,14 +45,12 @@ class Protocol:
         self.nucleolus_b = 14.0
         self.nucleolus_c = 14.0
 
-        # Nucleolus representation: "scaffold" uses non-genomic filler beads
-        # (GPU-native pair forces). "field" uses the combined NuclearFields
-        # Custom force (analytic anchor + chromatin exclusion).
-        self.nucleole_type = "field"
-
-        # Non-genomic nucleolar scaffold (used only when nucleole_type = "scaffold")
-        self.nucleolar_scaffold_count = "auto"
-        self.nucleolar_scaffold_occupancy = 0.28
+        # Off-chain rDNA copies fill the nucleolar ellipsoid. Typed `rdna`,
+        # not bonded to chr XII, contribute to Hi-C signal at the chr XII
+        # rDNA bins (folded via bead_to_matrix), share rdna-rdna pair
+        # attraction and the nucleolar anchor field with the genomic chain.
+        self.nucleolar_copies_count = "auto"
+        self.nucleolar_copies_occupancy = 0.28
 
         # Initial configuration (off-lattice biased Brownian-bridge builder).
         # The build is overlap-tolerant: residual contacts are relaxed by
@@ -81,9 +79,10 @@ class Protocol:
         self.epsilon_chromatin_nucleolus = 0.35
         self.r_cut_chromatin_nucleolus = 1.6
         self.nucleolar_field_k = 5.0
-        # Used only when nucleole_type = "field". Pushes dna/cen/telo out of
-        # the nucleolar ellipsoid (in scaffold mode this is done by the WCA
-        # cores of the scaffold beads instead).
+        # Analytical exclusion field: pushes dna/cen/telo out of the
+        # nucleolar ellipsoid. The off-chain rDNA copies provide additional
+        # WCA-based exclusion from inside the ellipsoid; this analytical
+        # field is the primary boundary enforcement.
         self.nucleolus_exclusion_k = 5.0
 
         # Telomere confinement: telomeres are integrated on a rattle manifold
@@ -332,13 +331,10 @@ class Protocol:
             raise ValueError("nucleolus_axis_ratio must be three positive numbers")
         self.nucleolus_axis_ratio = ratio.tolist()
 
-        if str(self.nucleole_type).strip().lower() not in {"scaffold", "field"}:
-            raise ValueError("nucleole_type must be 'scaffold' or 'field'")
-        self.nucleole_type = str(self.nucleole_type).strip().lower()
-        if str(self.nucleolar_scaffold_count).lower() != "auto" and int(self.nucleolar_scaffold_count) < 0:
-            raise ValueError("nucleolar_scaffold_count must be >= 0 or 'auto'")
-        if not (0.0 <= float(self.nucleolar_scaffold_occupancy) <= 0.85):
-            raise ValueError("nucleolar_scaffold_occupancy must be in [0, 0.85]")
+        if str(self.nucleolar_copies_count).lower() != "auto" and int(self.nucleolar_copies_count) < 0:
+            raise ValueError("nucleolar_copies_count must be >= 0 or 'auto'")
+        if not (0.0 <= float(self.nucleolar_copies_occupancy) <= 0.85):
+            raise ValueError("nucleolar_copies_occupancy must be in [0, 0.85]")
         if float(self.nucleolar_field_k) < 0.0:
             raise ValueError("nucleolar_field_k must be >= 0")
         if float(self.nucleolus_exclusion_k) < 0.0:
