@@ -460,11 +460,7 @@ class Protocol:
                     f"hic_rebin entry {target} is smaller than bin_size {bin_size}; "
                     f"the native binning must be finer than every requested rebin window."
                 )
-            if target % bin_size != 0:
-                raise ValueError(
-                    f"hic_rebin entry {target} is not a multiple of bin_size {bin_size}; "
-                    f"choose a target that aligns on the native bead grid."
-                )
+
         if bool(self.loops_enable):
             # Cohesin loops in S. cerevisiae have a median size of ~10 kb,
             # so a bin coarser than 4 kb cannot resolve them. Disable them

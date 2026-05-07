@@ -1365,14 +1365,6 @@ def make_hic_map_from_trajectories(
             f"n_chrom + n_rdna_copies = {n_total_chrom}"
         )
 
-    rebin_targets = sorted({int(x) for x in (rebin or [])})
-    for target in rebin_targets:
-        if target < int(bin_size) or target % int(bin_size) != 0:
-            raise ValueError(
-                f"rebin target {target} bp must be a multiple of bin_size {bin_size} bp "
-                f"and >= bin_size"
-            )
-
     hic_dir = os.path.join(outdir, str(output_prefix))
     os.makedirs(hic_dir, exist_ok=True)
 
