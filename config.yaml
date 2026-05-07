@@ -17,6 +17,22 @@ nucleus_radius_um:     1.0
 nucleus_phi:           0.12
 nucleus_radius:        null
 
+# Inter-replicate phi variability. Models inter-cellular variability in
+# nuclear size / chromatin density: each replicate samples its own
+# nucleus_phi from this distribution, then re-derives sigma_nm and
+# nucleus_radius accordingly. The reference nucleus_phi above is used as
+# the gaussian mean (ignored otherwise). When enabled, blender mesh export
+# is auto-disabled (per-rep nucleus radii would need separate spheres) and
+# nucleolar_copies_count is locked to its central value so that all reps
+# share a particle frame of identical shape (required for Hi-C aggregation).
+# Smaller phi <-> larger nucleus / lower density; bigger phi <-> smaller
+# nucleus / higher density.
+phi_jitter_enable:        true
+phi_jitter_distribution:  uniform   # 'uniform' or 'gaussian'
+phi_jitter_min:           0.06
+phi_jitter_max:           0.14
+phi_jitter_std:           0.015     # only for 'gaussian'
+
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
 # SPB. Keep this close to r0_cen_spb (= bond rest length, default 3.0): a much
@@ -131,7 +147,7 @@ nlist_buffer:          0.8
 dt_langevin:             0.01
 n_run_steps:          250_000
 run_dump_period:        2_500
-production_replicates:     1
+production_replicates:     30
 production_overwrite:    true
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
@@ -142,7 +158,7 @@ production_overwrite:    true
 #                                maps (recommended when n_frames per replicate
 #                                is small, ≲100).
 hic_enable:            true
-hic_contact_radius:    2.5
+hic_contact_radius:    2.0
 hic_gaussian_sigma:    1.0
 hic_frame_start:       0
 hic_frame_stop:        null

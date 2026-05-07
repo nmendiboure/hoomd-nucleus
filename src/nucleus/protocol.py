@@ -30,6 +30,18 @@ class Protocol:
         # Diagnostics filled in by _resolve_nucleus_geometry.
         self.sigma_nm = None
         self.phi_effective = None
+
+        # Inter-replicate phi jitter: each replicate samples a phi from a
+        # distribution to model inter-cellular variability in nuclear size /
+        # chromatin compaction. Disabled by default (single phi for all reps,
+        # i.e. nucleus_phi above). When enabled, the central nucleus_phi is
+        # ignored and the per-replicate phi is drawn deterministically from
+        # the rep_idx seed.
+        self.phi_jitter_enable = False
+        self.phi_jitter_distribution = "uniform"   # 'uniform' or 'gaussian'
+        self.phi_jitter_min = 0.10
+        self.phi_jitter_max = 0.20
+        self.phi_jitter_std = 0.025                # only for 'gaussian'
         self.spb_wall_fraction = 0.95
         self.rabl_cen_shell = 5.0
         self.blender = False
@@ -335,6 +347,17 @@ class Protocol:
             raise ValueError("nucleolar_copies_count must be >= 0 or 'auto'")
         if not (0.0 <= float(self.nucleolar_copies_occupancy) <= 0.85):
             raise ValueError("nucleolar_copies_occupancy must be in [0, 0.85]")
+        if bool(self.phi_jitter_enable):
+            dist = str(self.phi_jitter_distribution).strip().lower()
+            if dist not in {"uniform", "gaussian"}:
+                raise ValueError("phi_jitter_distribution must be 'uniform' or 'gaussian'")
+            self.phi_jitter_distribution = dist
+            lo = float(self.phi_jitter_min)
+            hi = float(self.phi_jitter_max)
+            if not (0.001 <= lo < hi <= 0.45):
+                raise ValueError("phi_jitter_min/max must satisfy 0.001 <= min < max <= 0.45")
+            if dist == "gaussian" and float(self.phi_jitter_std) <= 0.0:
+                raise ValueError("phi_jitter_std must be > 0 for the gaussian distribution")
         if float(self.nucleolar_field_k) < 0.0:
             raise ValueError("nucleolar_field_k must be >= 0")
         if float(self.nucleolus_exclusion_k) < 0.0:

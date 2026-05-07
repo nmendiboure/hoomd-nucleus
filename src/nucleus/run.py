@@ -209,10 +209,41 @@ def _replicate_seeds(base_seed: int, rep_idx: int) -> dict[str, int]:
         # Large seeds: consumed by NumPy/build/loop sampling.
         "build": _derive_seed(base_seed, rep_idx, "build", bits=31),
         "loops": _derive_seed(base_seed, loop_rep, "loops", bits=63),
+        "phi": _derive_seed(base_seed, rep_idx, "phi", bits=31),
         # HOOMD seeds must be <= 65535. Store exactly what HOOMD receives.
         "fire": _derive_hoomd_seed(base_seed, rep_idx, "fire"),
         "production": _derive_hoomd_seed(base_seed, rep_idx, "production"),
     }
+
+
+def _sample_replicate_phi(ptc, phi_seed: int) -> float | None:
+    """Sample a per-replicate nucleus_phi if jitter is enabled, else None.
+
+    The sampling is deterministic per (base_seed, rep_idx) via phi_seed.
+    Gaussian variant is truncated to [phi_jitter_min, phi_jitter_max] using
+    rejection sampling; falls back to a clamped value after 200 rejections.
+    """
+    if not bool(getattr(ptc, "phi_jitter_enable", False)):
+        return None
+
+    rng = np.random.default_rng(int(phi_seed))
+    lo = float(ptc.phi_jitter_min)
+    hi = float(ptc.phi_jitter_max)
+    dist = str(ptc.phi_jitter_distribution).lower()
+
+    if dist == "uniform":
+        return float(rng.uniform(lo, hi))
+
+    # gaussian truncated to [lo, hi]
+    mean = float(ptc.nucleus_phi)
+    if not (lo <= mean <= hi):
+        mean = 0.5 * (lo + hi)
+    std = float(ptc.phi_jitter_std)
+    for _ in range(200):
+        x = float(rng.normal(mean, std))
+        if lo <= x <= hi:
+            return x
+    return float(min(max(rng.normal(mean, std), lo), hi))
 
 
 def _remove_old_replicate_outputs(outdir: str):
@@ -568,6 +599,21 @@ def _log_protocol_summary(ptc, outdir: str):
         f"anchor_k={float(ptc.nucleolar_field_k):g} | "
         f"exclusion_k={float(ptc.nucleolus_exclusion_k):g}",
     )
+    if bool(ptc.phi_jitter_enable):
+        dist = str(ptc.phi_jitter_distribution).lower()
+        if dist == "uniform":
+            spec = (
+                f"uniform [{float(ptc.phi_jitter_min):.3f}, "
+                f"{float(ptc.phi_jitter_max):.3f}]"
+            )
+        else:
+            spec = (
+                f"gaussian mean={float(ptc.nucleus_phi):.3f} "
+                f"std={float(ptc.phi_jitter_std):.3f} "
+                f"trunc=[{float(ptc.phi_jitter_min):.3f}, "
+                f"{float(ptc.phi_jitter_max):.3f}]"
+            )
+        info("run", f"phi_jitter: enabled, distribution={spec}")
     info("run", f"base_seed={int(ptc.seed)} | loops={loop_mode} ({resample})")
 
 
@@ -578,6 +624,22 @@ def _build_replicate_frame(ptc_base, rep_idx: int, seeds: dict[str, int], rep_me
 
     ptc = copy.deepcopy(ptc_base)
     ptc.seed = int(seeds["build"])
+
+    # Per-replicate phi jitter: sample nucleus_phi from the configured
+    # distribution (deterministic from rep_idx), then re-resolve geometry so
+    # nucleus_radius (sigma units) and sigma_nm reflect the new phi. The
+    # central nucleus_phi is ignored when jitter is enabled (used as the
+    # gaussian mean if the gaussian distribution is selected).
+    phi_sampled = _sample_replicate_phi(ptc, int(seeds["phi"]))
+    if phi_sampled is not None:
+        ptc.nucleus_phi = float(phi_sampled)
+        ptc.nucleus_radius = None  # force re-derivation in mode A
+        ptc._resolve_nucleus_geometry()
+        info(
+            "build",
+            f"{label} phi_jitter sampled phi={phi_sampled:.4f} "
+            f"(R={float(ptc.nucleus_radius):.1f} sigma, sigma_nm={float(ptc.sigma_nm):.1f})",
+        )
 
     info("build", f"{label} start | seed={seeds['build']}")
     t0 = time.time()
@@ -742,6 +804,9 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
         "seeds": seeds,
         "n_loops": int(len(loops)),
         "loop_stats": stats,
+        "nucleus_phi": float(ptc.nucleus_phi),
+        "nucleus_radius_sigma": float(ptc.nucleus_radius),
+        "sigma_nm": float(ptc.sigma_nm) if ptc.sigma_nm is not None else None,
         "timings_seconds": {
             "build": float(build_elapsed),
             "fire": float(fire_elapsed),
@@ -857,6 +922,37 @@ def run(config_path: str, outdir: str = None):
     """
     ptc = protocol.Protocol(config_path)
     barcode = str(ptc.uid)
+
+    # --- phi jitter setup ---------------------------------------------------
+    # When jitter is enabled, lock nucleolar_copies_count to the value
+    # computed at the central nucleus_phi so that all replicates produce a
+    # particle frame of the same shape (n_chrom + n_copies). Required for
+    # shared bead_to_matrix / Hi-C aggregation. Each replicate's actual
+    # ellipsoid volume scales with its own phi, so the per-rep effective
+    # occupancy varies — this is the biological intent (smaller nucleus =
+    # higher rDNA/chromatin density).
+    if bool(ptc.phi_jitter_enable):
+        if isinstance(ptc.nucleolar_copies_count, str) and ptc.nucleolar_copies_count.lower() == "auto":
+            n_c12 = gn.chr_n_beads(gn.RDNA_CHR_IDX, int(ptc.bin_size))
+            n_rdna_chain_central = sum(
+                1 for i in range(n_c12)
+                if gn.bead_type_of(gn.RDNA_CHR_IDX, i, n_c12, int(ptc.bin_size)) == "rdna"
+            )
+            if bool(ptc.nucleolus_auto_axes):
+                _, axes_central, _ = build._auto_nucleolus_axes(ptc)
+            else:
+                axes_central = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
+            n_copies_central = build._resolve_rdna_copies_count(
+                ptc, n_rdna_chain_central, axes_central, float(ptc.nucleus_radius),
+            )
+            ptc.nucleolar_copies_count = int(n_copies_central)
+            info("run", f"phi_jitter: locked nucleolar_copies_count={n_copies_central} "
+                        f"(computed at central phi={float(ptc.nucleus_phi):.3f})")
+        # Disable blender automatically: each rep would need a different sphere.
+        if bool(ptc.blender):
+            warn("run", "phi_jitter active -> disabling blender mesh export "
+                        "(per-replicate nucleus radius varies)")
+            ptc.blender = False
 
     project_dir = os.path.dirname(os.path.abspath(config_path))
     data = os.path.join(outdir, "data") if outdir else os.path.join(project_dir, "data")
