@@ -27,11 +27,11 @@ nucleus_radius:        null
 # share a particle frame of identical shape (required for Hi-C aggregation).
 # Smaller phi <-> larger nucleus / lower density; bigger phi <-> smaller
 # nucleus / higher density.
-phi_jitter_enable:        true
+phi_jitter_enable:        false
 phi_jitter_distribution:  uniform   # 'uniform' or 'gaussian'
-phi_jitter_min:           0.06
-phi_jitter_max:           0.14
-phi_jitter_std:           0.015     # only for 'gaussian'
+phi_jitter_min:           0.05
+phi_jitter_max:           0.10
+phi_jitter_std:           0.01     # only for 'gaussian'
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
@@ -74,7 +74,7 @@ init_step_sigma:      0.5
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
 k_backbone:   200.0
 r0_backbone:    1.0
-k_cen_spb:     20.0
+k_cen_spb:     10.0
 r0_cen_spb:     3.0
 k_angle:        2.0
 r0_angle:     180.0
@@ -102,10 +102,10 @@ rattle_tolerance:                   1.0e-5
 # loops cannot span a centromere or overlap each other.
 
 loops_enable:                  false
-loops_mean_spacing_kb:         15.0      # average spacing between loops
+loops_mean_spacing_kb:         10.0      # average spacing between loops
 loops_size_min_kb:              5.0      # avoid tiny local loops
-loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            12.0      # most loops remain short
+loops_size_max_kb:             30.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            10.0      # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
 loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
@@ -145,9 +145,9 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:             0.01
-n_run_steps:          250_000
-run_dump_period:        2_500
-production_replicates:     30
+n_run_steps:          200_000
+run_dump_period:        2_000
+production_replicates:     27
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
@@ -224,7 +224,7 @@ hic_plot_oe:               true
 # matrix store). If the cooler export is disabled balancing is auto-skipped
 # with a warning.
 hic_balance_enable:        true
-hic_balance_mad_max:       5         # exclude bins > mad_max MADs below the median marginal
+hic_balance_mad_max:       3         # exclude bins > mad_max MADs below the median marginal
 hic_balance_min_nnz:       10        # exclude bins with fewer non-zero pixels than this
 hic_balance_ignore_diags:  2         # diagonals masked from the balancing fit
 hic_balance_tol:           1.0e-5    # ICE convergence tolerance
