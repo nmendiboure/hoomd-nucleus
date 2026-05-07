@@ -14,7 +14,7 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.15
+nucleus_phi:           0.09
 nucleus_radius:        null
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
@@ -37,16 +37,15 @@ nucleolus_a:                14.0   # used only if nucleolus_auto_axes=false
 nucleolus_b:                14.0
 nucleolus_c:                14.0
 
-# ─── Nucleolus representation ──────────────────────────────── [tunable] ────
-# 'scaffold' : non-genomic filler beads occupy the ellipsoid (GPU-native pair
-#              forces; chromatin exclusion via WCA cores).
-# 'field'    : analytic NuclearFields Custom CPU force (rDNA anchor inside
-#              the ellipsoid + chromatin exclusion outside). No filler beads.
-nucleole_type:  field
-
-# Non-genomic nucleolar scaffold (used only when nucleole_type = scaffold)
-nucleolar_scaffold_count:      auto    # 'auto' or integer
-nucleolar_scaffold_occupancy:  0.28    # target |inside| / |S_nuc| if auto
+# ─── Off-chain rDNA copies ─────────────────────────────────── [tunable] ────
+# Off-chain rDNA copies fill the nucleolar ellipsoid as a volumetric
+# representation of the ~150 tandem repeats of the rDNA array. They are
+# typed `rdna`, not bonded to chr XII, contribute to Hi-C signal at the
+# chr XII rDNA bins (via bead_to_matrix), share rdna-rdna pair attraction
+# and the nucleolar anchor field with the genomic rDNA chain. The
+# analytical exclusion field still keeps non-nucleolar chromatin outside.
+nucleolar_copies_count:      auto    # 'auto' or integer
+nucleolar_copies_occupancy:  0.18    # target |rdna| / |S_nuc| if auto
 
 # ─── Initial off-lattice placement ────────────────── [rarely changed] ─────
 # Brownian-bridge builder: each arm is grown between two pre-placed anchors
@@ -57,7 +56,7 @@ min_separation:       0.85
 init_step_sigma:      0.5
 
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
-k_backbone:    100.0
+k_backbone:    200.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
 r0_cen_spb:     3.0
@@ -65,12 +64,12 @@ k_angle:        2.0
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
-epsilon_nucleolus:             1.0
+epsilon_nucleolus:             0.5
 r_cut_nucleolus:               2.5
-epsilon_chromatin_nucleolus:   0.25
-r_cut_chromatin_nucleolus:     1.6
-nucleolar_field_k:             20   # rDNA(+scaffold) anchor in the ellipsoid
-nucleolus_exclusion_k:         20   # used only in nucleole_type=field mode
+epsilon_chromatin_nucleolus:   1.0
+r_cut_chromatin_nucleolus:     1.122462
+nucleolar_field_k:             20   # rDNA anchor inside the ellipsoid
+nucleolus_exclusion_k:         20   # pushes non-rdna chromatin out
 
 # ─── Telomere manifold confinement ─────────────────────────── [tunable] ────
 # Telomeres are integrated on a hoomd.md.manifold.Sphere of radius
