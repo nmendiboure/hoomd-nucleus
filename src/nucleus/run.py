@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import glob
 import hashlib
 import json
 import os
 import time
+import traceback as _tb_module
 from collections import deque
 
 import gsd.hoomd
@@ -24,12 +26,78 @@ from nucleus._log import COMM, RANK, SIZE, info, warn
 from hoomd_ellipsoid import EllipsoidConfinement
 
 # --- MPI dispatch tags -----------------------------------------------------
-# Worker -> master "give me work"; master -> worker "rep idx or None==stop";
-# worker -> master "result payload". Distinct integer tags keep the master's
-# select-style loop unambiguous.
+# Worker -> master "give me work"; master -> worker "(rep_idx, attempt) or
+# None==stop"; worker -> master "result payload" or "failure payload" with
+# distinct tags so the master's select-style loop remains unambiguous.
 _TAG_REQUEST = 11
 _TAG_WORK = 12
 _TAG_RESULT = 13
+_TAG_FAILURE = 14
+
+# Each replicate is retried up to this many times with freshly perturbed
+# seeds before being abandoned. 2 retries (3 attempts total) handles the
+# transient FIRE blow-ups occasionally seen on stiff initial geometries.
+DEFAULT_MAX_RETRIES = 2
+
+
+# --- Error logging ---------------------------------------------------------
+
+def _now_iso() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _error_log_path(outdir: str) -> str:
+    return os.path.join(outdir, "error_log.txt")
+
+
+def _build_failure_payload(rep_idx: int, attempt: int, n_reps: int,
+                            seeds: dict, exc: BaseException) -> dict:
+    """Bundle everything a downstream debugger needs to reproduce the crash."""
+    return {
+        "timestamp": _now_iso(),
+        "rep_idx": int(rep_idx),
+        "attempt": int(attempt),
+        "n_reps": int(n_reps),
+        "rank": int(RANK),
+        "exception_type": type(exc).__name__,
+        "exception_msg": str(exc),
+        "traceback": _tb_module.format_exc(),
+        "seeds": dict(seeds),
+    }
+
+
+def _write_error_entry(outdir: str, payload: dict) -> None:
+    """Append one human-readable error entry to <outdir>/error_log.txt.
+
+    The entry includes the exact seeds used so a single-core re-run can
+    deterministically reproduce the crash.
+    """
+    path = _error_log_path(outdir)
+    seeds = payload.get("seeds", {}) or {}
+    seeds_lines = "\n".join(f"    {k:<14} {v}" for k, v in seeds.items())
+    rep_idx = int(payload.get("rep_idx", -1))
+    attempt = int(payload.get("attempt", 0))
+    with open(path, "a") as f:
+        f.write("=" * 78 + "\n")
+        f.write(
+            f"[{payload.get('timestamp', _now_iso())}] "
+            f"rank {payload.get('rank', '?')} | "
+            f"replicate {rep_idx + 1}/{payload.get('n_reps', '?')} | "
+            f"attempt {attempt}\n"
+        )
+        f.write(f"  exception : {payload['exception_type']}: {payload['exception_msg']}\n")
+        f.write("  seeds:\n")
+        f.write(f"{seeds_lines}\n")
+        f.write("  reproduce single-core (in config.yaml):\n")
+        f.write(f"    seed:           {seeds.get('base', '?')}    # keep unchanged\n")
+        f.write(f"    debug_rep_idx:  {rep_idx}    # replays this rep only\n")
+        f.write(f"    debug_attempt:  {attempt}    # same retry-namespace seeds as the crash\n")
+        f.write("  then run sequentially (no mpirun, or `mpiexec -n 1`). The exception\n")
+        f.write("  will propagate with a full traceback (no retry, no Hi-C aggregation).\n")
+        f.write("  traceback:\n")
+        for line in payload.get("traceback", "").splitlines():
+            f.write(f"    {line}\n")
+        f.write("\n")
 
 # Internal constants for the loop harmonic bonds.
 _LOOPS_BOND_R0 = 1.0
@@ -174,45 +242,50 @@ def _shared_metadata_path(outdir: str) -> str:
     return os.path.join(outdir, "configuration.npz")
 
 
-def _derive_seed(base_seed: int, rep_idx: int, stream: str, bits: int = 31) -> int:
+def _derive_seed(base_seed: int, rep_idx: int, stream: str, attempt: int = 0, bits: int = 31) -> int:
     """Derive a deterministic non-zero seed for one replicate and RNG stream.
 
     The streams are intentionally separated. Changing the number of replicates
-    does not change the seeds already assigned to earlier replicates.
+    does not change the seeds already assigned to earlier replicates. When
+    `attempt > 0`, the seed namespace is perturbed so retries get fresh
+    seeds while still being deterministic from (base_seed, rep_idx, attempt).
 
     Use this for Python/NumPy-side random streams, where large integer seeds are
     valid and useful. Do not pass these seeds directly to HOOMD.
     """
     if not (1 <= int(bits) <= 63):
         raise ValueError("bits must be in [1, 63]")
-    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:{_SEED_NAMESPACE}".encode()
+    suffix = f":retry{int(attempt)}" if int(attempt) > 0 else ""
+    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:{_SEED_NAMESPACE}{suffix}".encode()
     value = int(hashlib.sha256(payload).hexdigest()[:16], 16) & ((1 << int(bits)) - 1)
     return int(value) if value > 0 else 1
 
 
-def _derive_hoomd_seed(base_seed: int, rep_idx: int, stream: str) -> int:
+def _derive_hoomd_seed(base_seed: int, rep_idx: int, stream: str, attempt: int = 0) -> int:
     """Derive a deterministic HOOMD-compatible seed in [1, 65535].
 
     HOOMD stores only 16 seed bits. Passing larger seeds triggers a truncation
     warning and can make the seed manifest misleading. We therefore compress the
     stream explicitly and record the exact value HOOMD receives.
     """
-    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:hoomd:{_SEED_NAMESPACE}".encode()
+    suffix = f":retry{int(attempt)}" if int(attempt) > 0 else ""
+    payload = f"{int(base_seed)}:{int(rep_idx)}:{stream}:hoomd:{_SEED_NAMESPACE}{suffix}".encode()
     value = int(hashlib.sha256(payload).hexdigest()[:16], 16) % _HOOMD_SEED_MAX
     return int(value) + 1
 
 
-def _replicate_seeds(base_seed: int, rep_idx: int) -> dict[str, int]:
+def _replicate_seeds(base_seed: int, rep_idx: int, attempt: int = 0) -> dict[str, int]:
     loop_rep = int(rep_idx)
     return {
         "base": int(base_seed),
+        "attempt": int(attempt),
         # Large seeds: consumed by NumPy/build/loop sampling.
-        "build": _derive_seed(base_seed, rep_idx, "build", bits=31),
-        "loops": _derive_seed(base_seed, loop_rep, "loops", bits=63),
-        "phi": _derive_seed(base_seed, rep_idx, "phi", bits=31),
+        "build": _derive_seed(base_seed, rep_idx, "build", attempt=attempt, bits=31),
+        "loops": _derive_seed(base_seed, loop_rep, "loops", attempt=attempt, bits=63),
+        "phi": _derive_seed(base_seed, rep_idx, "phi", attempt=attempt, bits=31),
         # HOOMD seeds must be <= 65535. Store exactly what HOOMD receives.
-        "fire": _derive_hoomd_seed(base_seed, rep_idx, "fire"),
-        "production": _derive_hoomd_seed(base_seed, rep_idx, "production"),
+        "fire": _derive_hoomd_seed(base_seed, rep_idx, "fire", attempt=attempt),
+        "production": _derive_hoomd_seed(base_seed, rep_idx, "production", attempt=attempt),
     }
 
 
@@ -711,8 +784,12 @@ def _write_nucleolus_mesh_if_needed(ptc, outdir: str):
         name="nucleolus",
     )
 
-def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
-    """Run build, loop placement, FIRE and production for one independent cell."""
+def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int, attempt: int = 0) -> dict:
+    """Run build, loop placement, FIRE and production for one independent cell.
+
+    `attempt` perturbs the deterministic seed namespace so retries get fresh
+    seeds while remaining reproducible from (base_seed, rep_idx, attempt).
+    """
     n_reps = int(ptc_base.production_replicates)
     label = _rep_label(rep_idx, n_reps)
     rep_t0 = time.time()
@@ -720,18 +797,21 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
     seeds = _replicate_seeds(
         base_seed=int(ptc_base.seed),
         rep_idx=int(rep_idx),
+        attempt=int(attempt),
     )
 
     traj_path = _trajectory_path(outdir, rep_idx)
     lattice_path = _lattice_path(outdir, rep_idx)
     calib_path = _calibration_path(outdir, rep_idx)
-    # Only rep 0 writes the shared configuration.npz; other reps reuse it.
+    # Only rep 0 (attempt 0) writes the shared configuration.npz; other reps
+    # and retries reuse it.
     shared_meta_path = _shared_metadata_path(outdir)
-    rep_metadata_path = shared_meta_path if rep_idx == 0 else None
+    rep_metadata_path = shared_meta_path if (rep_idx == 0 and attempt == 0) else None
 
+    attempt_tag = f" | attempt={attempt}" if attempt > 0 else ""
     info(
         "rep",
-        f"{label} start | build_seed={seeds['build']} | "
+        f"{label} start{attempt_tag} | build_seed={seeds['build']} | "
         f"loops_seed={seeds['loops']:x} | fire_seed={seeds['fire']} | prod_seed={seeds['production']}",
     )
 
@@ -797,6 +877,7 @@ def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int) -> dict:
 
     seed_payload = {
         "replicate": int(rep_idx),
+        "attempt": int(attempt),
         "trajectory": os.path.basename(traj_path),
         "lattice": os.path.basename(lattice_path),
         "calibration": os.path.basename(calib_path),
@@ -827,32 +908,74 @@ def _barrier():
         COMM.Barrier()
 
 
-def _run_sequential(device, ptc, out: str, n_reps: int) -> list[dict]:
-    """Sequential driver: replicates are processed in order on rank 0."""
+def _run_debug_single(device, ptc, out: str, rep_idx: int, attempt: int) -> list[dict]:
+    """Single-replicate debug driver: replays exactly one (rep_idx, attempt)
+    pair and lets the exception propagate to the caller. No retry, no
+    error-log writing — the user wants the full traceback in their debugger.
+    """
+    n_reps = int(ptc.production_replicates)
+    info("run", f"DEBUG MODE: replaying rep_idx={rep_idx} attempt={attempt} only "
+                f"(no retry, no Hi-C aggregation)")
+    payload = _run_one_replicate(
+        device=device, ptc_base=ptc, outdir=out,
+        rep_idx=int(rep_idx), attempt=int(attempt),
+    )
+    return [payload]
+
+
+def _run_sequential(device, ptc, out: str, n_reps: int, max_retries: int) -> list[dict]:
+    """Sequential driver with per-replicate retry on transient crashes."""
     manifest = []
+    failures: list[dict] = []
     for rep_idx in range(n_reps):
-        manifest.append(_run_one_replicate(
-            device=device, ptc_base=ptc, outdir=out, rep_idx=rep_idx,
-        ))
+        for attempt in range(max_retries + 1):
+            try:
+                payload = _run_one_replicate(
+                    device=device, ptc_base=ptc, outdir=out,
+                    rep_idx=rep_idx, attempt=attempt,
+                )
+                manifest.append(payload)
+                break
+            except Exception as exc:
+                seeds = _replicate_seeds(int(ptc.seed), int(rep_idx), attempt=int(attempt))
+                payload = _build_failure_payload(rep_idx, attempt, n_reps, seeds, exc)
+                _write_error_entry(out, payload)
+                if attempt < max_retries:
+                    warn("rep", f"rep {rep_idx + 1:>3}/{n_reps} attempt {attempt} FAILED "
+                                f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]}) -> "
+                                f"retrying ({attempt + 1}/{max_retries})")
+                else:
+                    failures.append({
+                        "rep_idx": rep_idx,
+                        "attempts": attempt + 1,
+                        "last_error": payload["exception_msg"],
+                    })
+                    warn("rep", f"rep {rep_idx + 1:>3}/{n_reps} GAVE UP after "
+                                f"{max_retries + 1} attempts ({type(exc).__name__})")
+    if failures:
+        warn("run", f"{len(failures)}/{n_reps} replicate(s) failed permanently; "
+                    f"see {os.path.basename(_error_log_path(out))}")
     return manifest
 
 
-def _run_master(n_reps: int) -> list[dict]:
+def _run_master(n_reps: int, outdir: str, max_retries: int) -> list[dict]:
     """Dynamic dispatcher running on rank 0.
 
-    Hands one replicate at a time to whichever worker asks for work next, and
-    sends a ``None`` "stop" payload to each worker once the queue is drained.
-    Returns the collected manifest (unsorted; sorted by replicate index here
-    before returning to the caller).
+    Hands (rep_idx, attempt) tuples to whichever worker asks for work, and
+    handles failure messages by re-queuing the replicate up to max_retries
+    times with freshly perturbed seeds. Sends a ``None`` "stop" payload to
+    each worker once the queue is drained and all in-flight work resolved.
+    Returns the collected manifest (sorted by replicate index).
     """
-    pending = deque(range(int(n_reps)))
+    pending: deque[tuple[int, int]] = deque((idx, 0) for idx in range(int(n_reps)))
     n_workers = SIZE - 1
     workers_remaining = n_workers
     in_flight = 0
     manifest: list[dict] = []
+    failures: list[dict] = []
 
     info("mpi", f"master rank 0 dispatching {n_reps} replicate(s) "
-                f"to {n_workers} worker rank(s)")
+                f"to {n_workers} worker rank(s) (max_retries={max_retries})")
 
     from mpi4py import MPI as _MPI  # local import: only reached when MPI active
     status = _MPI.Status()
@@ -863,10 +986,11 @@ def _run_master(n_reps: int) -> list[dict]:
 
         if tag == _TAG_REQUEST:
             if pending:
-                rep_idx = pending.popleft()
-                COMM.send(int(rep_idx), dest=src, tag=_TAG_WORK)
+                rep_idx, attempt = pending.popleft()
+                COMM.send((int(rep_idx), int(attempt)), dest=src, tag=_TAG_WORK)
                 in_flight += 1
-                info("mpi", f"-> rank {src:>2} assigned rep {rep_idx + 1:>3}/{n_reps} "
+                attempt_tag = f" (retry {attempt})" if attempt > 0 else ""
+                info("mpi", f"-> rank {src:>2} assigned rep {rep_idx + 1:>3}/{n_reps}{attempt_tag} "
                             f"(remaining queue: {len(pending)}, in-flight: {in_flight})")
             else:
                 COMM.send(None, dest=src, tag=_TAG_WORK)
@@ -878,31 +1002,73 @@ def _run_master(n_reps: int) -> list[dict]:
             in_flight -= 1
             manifest.append(msg)
             done = len(manifest)
-            info("mpi", f"<- rank {src:>2} finished rep {int(msg['replicate']) + 1:>3}/{n_reps} "
+            attempt_tag = f" (after retry {msg.get('attempt', 0)})" if int(msg.get('attempt', 0)) > 0 else ""
+            info("mpi", f"<- rank {src:>2} finished rep {int(msg['replicate']) + 1:>3}/{n_reps}{attempt_tag} "
                         f"(completed: {done}/{n_reps}, in-flight: {in_flight})")
+
+        elif tag == _TAG_FAILURE:
+            in_flight -= 1
+            _write_error_entry(outdir, msg)
+            rep_idx = int(msg["rep_idx"])
+            attempt = int(msg["attempt"])
+            short_err = (msg.get("exception_msg", "") or "").splitlines()[0][:120]
+            if attempt < max_retries:
+                pending.append((rep_idx, attempt + 1))
+                warn("mpi", f"<- rank {src:>2} FAILED rep {rep_idx + 1:>3}/{n_reps} attempt {attempt} "
+                            f"({msg['exception_type']}: {short_err}) -> requeued (next attempt {attempt + 1})")
+            else:
+                failures.append({
+                    "rep_idx": rep_idx,
+                    "attempts": attempt + 1,
+                    "last_error": msg["exception_msg"],
+                })
+                warn("mpi", f"<- rank {src:>2} FAILED rep {rep_idx + 1:>3}/{n_reps} attempt {attempt} "
+                            f"({msg['exception_type']}: {short_err}) -> GIVE UP "
+                            f"after {max_retries + 1} attempts")
         else:
             warn("mpi", f"unexpected tag {tag} from rank {src}, ignoring")
 
     manifest.sort(key=lambda r: int(r["replicate"]))
+    if failures:
+        warn("mpi", f"{len(failures)}/{n_reps} replicate(s) failed permanently; "
+                    f"see {os.path.basename(_error_log_path(outdir))}")
+        for f in failures:
+            warn("mpi", f"  - rep {f['rep_idx'] + 1}: "
+                        f"{f['last_error'].splitlines()[0][:120] if f.get('last_error') else 'unknown error'}")
     return manifest
 
 
 def _run_worker(device, ptc, out: str):
-    """Worker loop: ask for a replicate, run it, return the payload, repeat.
+    """Worker loop: ask for work, run a replicate, send back success or
+    failure, repeat.
 
-    Exits cleanly when the master answers a request with ``None``.
+    Exits cleanly when the master answers a request with ``None``. Any
+    exception raised by `_run_one_replicate` is caught and reported to the
+    master as a _TAG_FAILURE message (with full traceback + seeds) so the
+    worker stays alive and can pick up the next task or retry.
     """
     info("mpi", f"worker rank {RANK} ready")
+    n_reps = int(ptc.production_replicates)
     while True:
         COMM.send(None, dest=0, tag=_TAG_REQUEST)
-        rep_idx = COMM.recv(source=0, tag=_TAG_WORK)
-        if rep_idx is None:
+        msg = COMM.recv(source=0, tag=_TAG_WORK)
+        if msg is None:
             info("mpi", f"worker rank {RANK} stop")
             return
-        payload = _run_one_replicate(
-            device=device, ptc_base=ptc, outdir=out, rep_idx=int(rep_idx),
-        )
-        COMM.send(payload, dest=0, tag=_TAG_RESULT)
+        rep_idx, attempt = (int(msg[0]), int(msg[1])) if isinstance(msg, tuple) else (int(msg), 0)
+        try:
+            payload = _run_one_replicate(
+                device=device, ptc_base=ptc, outdir=out,
+                rep_idx=rep_idx, attempt=attempt,
+            )
+            COMM.send(payload, dest=0, tag=_TAG_RESULT)
+        except Exception as exc:
+            seeds = _replicate_seeds(int(ptc.seed), rep_idx, attempt=attempt)
+            failure = _build_failure_payload(rep_idx, attempt, n_reps, seeds, exc)
+            short = (str(exc) or "").splitlines()[0][:120]
+            warn("rep", f"rep {rep_idx + 1:>3}/{n_reps} attempt {attempt} CRASHED on rank {RANK}: "
+                        f"{type(exc).__name__}: {short}")
+            COMM.send(failure, dest=0, tag=_TAG_FAILURE)
 
 
 # --- Public driver ---------------------------------------------------------
@@ -987,17 +1153,36 @@ def run(config_path: str, outdir: str = None):
     n_reps = int(ptc.production_replicates)
     run_t0 = time.time()
 
+    max_retries = int(getattr(ptc, "max_retries", DEFAULT_MAX_RETRIES))
+    debug_rep_idx = getattr(ptc, "debug_rep_idx", None)
+
     # --- Replicate execution -------------------------------------------
-    if SIZE == 1:
+    if debug_rep_idx is not None:
+        # Debug single-rep replay: bypass MPI dispatch and retry logic so
+        # the original exception propagates directly with a full traceback.
+        if SIZE > 1 and RANK != 0:
+            # Workers stand down; only rank 0 runs the single replicate.
+            manifest = None
+        else:
+            if SIZE > 1:
+                warn("run", f"debug_rep_idx={debug_rep_idx}: ignoring MPI workers, "
+                            f"running sequentially on rank 0 only")
+            device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
+            manifest = _run_debug_single(
+                device, ptc, out,
+                rep_idx=int(debug_rep_idx),
+                attempt=int(getattr(ptc, "debug_attempt", 0)),
+            )
+    elif SIZE == 1:
         device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
-        manifest = _run_sequential(device, ptc, out, n_reps)
+        manifest = _run_sequential(device, ptc, out, n_reps, max_retries)
     elif RANK == 0:
         # Master does no HOOMD work; it only dispatches and collects.
-        manifest = _run_master(n_reps)
+        manifest = _run_master(n_reps, out, max_retries)
     else:
         device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
         _run_worker(device, ptc, out)
-        manifest = None  # workers contribute via TAG_RESULT messages
+        manifest = None  # workers contribute via TAG_RESULT / TAG_FAILURE messages
 
     # --- Manifest + Hi-C: rank 0 only after all workers finish ---------
     _barrier()
@@ -1007,11 +1192,17 @@ def run(config_path: str, outdir: str = None):
         _write_json(manifest_path, manifest or [])
         elapsed = _fmt_seconds(time.time() - run_t0)
         scope = f"{SIZE} ranks" if SIZE > 1 else "sequential"
-        info("run", f"all {n_reps} independent replicate(s) done in {elapsed} ({scope})")
+        if debug_rep_idx is not None:
+            info("run", f"DEBUG MODE replay finished in {elapsed} (single rep_idx={debug_rep_idx})")
+        else:
+            info("run", f"all {n_reps} independent replicate(s) done in {elapsed} ({scope})")
         info("run", f"manifest -> {manifest_path}")
 
-        if bool(ptc.hic_enable):
+        # Hi-C aggregation requires multiple replicates; skip in debug mode.
+        if bool(ptc.hic_enable) and debug_rep_idx is None:
             info("hic", "start from completed trajectories")
             hic.make_hic_from_directory(out)
+        elif debug_rep_idx is not None:
+            info("hic", "skipped (debug single-rep mode)")
 
     _barrier()

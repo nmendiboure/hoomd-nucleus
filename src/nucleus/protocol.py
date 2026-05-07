@@ -142,6 +142,19 @@ class Protocol:
         self.run_dump_period = 1000
         self.production_replicates = 1
         self.production_overwrite = True
+        # Number of automatic retries per replicate when the simulation
+        # crashes (typical: a particle escaping the box during FIRE because
+        # of an unlucky initial overlap). Each retry uses freshly perturbed
+        # seeds derived from rep_idx + attempt. 0 = no retry, fail fast.
+        self.max_retries = 2
+        # Debug mode: when debug_rep_idx is set to an integer, the run
+        # executes ONLY that one replicate (with the seeds derived from
+        # base_seed + rep_idx + attempt) and lets the exception propagate
+        # so a failure is fully traceable in pdb / a debugger. Retries are
+        # bypassed. Hi-C aggregation is skipped. MPI is forced sequential.
+        # Set debug_rep_idx to None for normal multi-replicate runs.
+        self.debug_rep_idx = None
+        self.debug_attempt = 0
 
         # Synthetic Hi-C postprocessing
         self.hic_enable = True
@@ -385,6 +398,12 @@ class Protocol:
             raise ValueError("n_run_steps must be >= 0")
         if int(self.production_replicates) <= 0:
             raise ValueError("production_replicates must be >= 1")
+        if int(self.max_retries) < 0:
+            raise ValueError("max_retries must be >= 0")
+        if self.debug_rep_idx is not None and int(self.debug_rep_idx) < 0:
+            raise ValueError("debug_rep_idx must be >= 0 or None")
+        if int(self.debug_attempt) < 0:
+            raise ValueError("debug_attempt must be >= 0")
         if int(self.hic_frame_start) < 0:
             raise ValueError("hic_frame_start must be >= 0")
         if self.hic_frame_stop is not None and int(self.hic_frame_stop) <= int(self.hic_frame_start):

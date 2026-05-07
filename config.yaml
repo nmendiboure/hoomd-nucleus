@@ -14,7 +14,7 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.12
+nucleus_phi:           0.10
 nucleus_radius:        null
 
 # Inter-replicate phi variability. Models inter-cellular variability in
@@ -61,7 +61,7 @@ nucleolus_c:                14.0
 # and the nucleolar anchor field with the genomic rDNA chain. The
 # analytical exclusion field still keeps non-nucleolar chromatin outside.
 nucleolar_copies_count:      auto    # 'auto' or integer
-nucleolar_copies_occupancy:  0.15    # target |rdna| / |S_nuc| if auto
+nucleolar_copies_occupancy:  0.20    # target |rdna| / |S_nuc| if auto
 
 # ─── Initial off-lattice placement ────────────────── [rarely changed] ─────
 # Brownian-bridge builder: each arm is grown between two pre-placed anchors
@@ -72,7 +72,7 @@ min_separation:       0.85
 init_step_sigma:      0.5
 
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
-k_backbone:    200.0
+k_backbone:   200.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
 r0_cen_spb:     3.0
@@ -149,6 +149,21 @@ n_run_steps:          250_000
 run_dump_period:        2_500
 production_replicates:     30
 production_overwrite:    true
+# Crashed replicates (e.g. "particle no longer in box" on a stiff initial
+# geometry) are automatically retried with freshly perturbed seeds up to
+# this many times before being abandoned. Failures are logged with full
+# traceback + reproducible seeds in <output>/error_log.txt.
+max_retries:               2
+
+# Debug single-replicate replay. Set debug_rep_idx to an integer to run
+# ONLY that replicate with the seeds derived from (seed, rep_idx,
+# debug_attempt). Useful to reproduce a crash from error_log.txt locally
+# in a debugger: copy the seeds line from the log, set debug_rep_idx and
+# debug_attempt to the matching values, run sequentially. The exception
+# will propagate with a full traceback (no retry, no Hi-C aggregation,
+# MPI workers stand down). Set to null for normal multi-rep runs.
+debug_rep_idx:             null
+debug_attempt:             0
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
 # Contact kernel inside hic_contact_radius:
@@ -159,7 +174,7 @@ production_overwrite:    true
 #                                is small, ≲100).
 hic_enable:            true
 hic_contact_radius:    2.0
-hic_gaussian_sigma:    1.0
+hic_gaussian_sigma:    null
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1

@@ -35,7 +35,9 @@ class _MPIProgressBar:
         self._total = int(total)
         self._desc = str(desc)
         self._n = 0
-        self._log_every = int(log_every) if log_every else max(1, self._total // 10 or 1)
+        # Coarser cadence than tqdm (~4 lines per phase) to keep the master
+        # log readable when many ranks run in parallel.
+        self._log_every = int(log_every) if log_every else max(1, self._total // 4 or 1)
         self._last_logged = -1
 
     def advance(self, n: int = 1) -> None:
@@ -173,9 +175,10 @@ def step_progress_updater(
     period = int(period)
 
     if SIZE > 1:
-        # Coarser cadence than tqdm: roughly 10 lines over the run, but never
-        # finer than the trigger period itself.
-        log_every_steps = max(period, max(1, total // 10))
+        # Coarser cadence than tqdm: roughly 4 lines over the run, but never
+        # finer than the trigger period itself. Keeps the master log readable
+        # when several ranks run in parallel.
+        log_every_steps = max(period, max(1, total // 4))
         action = _StepProgressMPIAction(
             total=total, desc=desc, period=period, log_every_steps=log_every_steps,
         )
