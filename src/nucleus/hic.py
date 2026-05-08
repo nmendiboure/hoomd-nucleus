@@ -1365,6 +1365,7 @@ def make_hic_map_from_trajectories(
             f"n_chrom + n_rdna_copies = {n_total_chrom}"
         )
 
+    rebin_targets = sorted({int(x) for x in (rebin or [])})
     hic_dir = os.path.join(outdir, str(output_prefix))
     os.makedirs(hic_dir, exist_ok=True)
 
