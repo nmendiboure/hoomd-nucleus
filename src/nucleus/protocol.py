@@ -97,11 +97,32 @@ class Protocol:
         # field is the primary boundary enforcement.
         self.nucleolus_exclusion_k = 5.0
 
-        # Telomere confinement: telomeres are integrated on a rattle manifold
-        # at telomere_target_radius_fraction * nucleus_radius (no soft field).
+        # Telomere confinement: a soft radial tether implemented as the
+        # attractive branch of a per-type Lennard-Jones wall. The wall
+        # potential exposes its minimum at distance d = R_nuc * (1 -
+        # telomere_target_radius_fraction) from the membrane, so telomeres
+        # equilibrate around r = telomere_target_radius_fraction * R_nuc
+        # while keeping a divergent r^-12 repulsion at the membrane itself.
+        # telomere_tether_epsilon (in kT) sets the depth of the well: small
+        # values (~0.05) give loose, mostly nucleoplasmic telomeres; large
+        # values (~1.0) approach a hard tether. ~0.1 reproduces the G2/M
+        # zone-I residence fraction (~70-90%, Hediger 2002, Bupp 2008) and
+        # the radial RMS fluctuations seen in single-particle tracking.
         self.telomere_target_radius_fraction = 0.88
-        # Numerical tolerance for the rattle constraint solver.
-        self.rattle_tolerance = 1.0e-5
+        self.telomere_tether_epsilon = 0.1
+
+        # Telomere-telomere attraction (Sir3-mediated clustering). A
+        # ForceShiftedLJ override on the (telo, telo) pair, gated together
+        # with the other production-only attractions (rdna-rdna,
+        # chromatin-rdna): off during the FIRE core phase, on for FIRE full
+        # and production. Without it, peripheral telomeres spread roughly
+        # uniformly on the tether shell; with it, they form the ~6-8 foci
+        # of ~4 telomeres each observed in G2/M (Gotta 1996, Hoze & Holcman
+        # 2013). Set telomere_pair_epsilon to 0.0 to disable. ~0.5 kT
+        # reproduces the equilibrium cluster size; larger values (~1.0)
+        # approach the quiescence hypercluster regime (Guidi 2015).
+        self.telomere_pair_epsilon = 0.5
+        self.telomere_pair_r_cut = 2.5
 
         # Static smc loops (10 user knobs, biological constraints hard-coded)
         self.loops_enable = False
@@ -390,10 +411,17 @@ class Protocol:
 
         if not (0.0 < float(self.fire_core_epsilon_scale) <= 1.0):
             raise ValueError("fire_core_epsilon_scale must be in (0, 1]")
-        if float(self.rattle_tolerance) <= 0.0:
-            raise ValueError("rattle_tolerance must be > 0")
         if not (0.0 < float(self.telomere_target_radius_fraction) < 1.0):
             raise ValueError("telomere_target_radius_fraction must be in (0, 1)")
+        if float(self.telomere_tether_epsilon) <= 0.0:
+            raise ValueError("telomere_tether_epsilon must be > 0")
+        if float(self.telomere_pair_epsilon) < 0.0:
+            raise ValueError("telomere_pair_epsilon must be >= 0 (0 disables)")
+        if float(self.telomere_pair_r_cut) <= 2 ** (1 / 6) * float(self.lj_sigma):
+            raise ValueError(
+                "telomere_pair_r_cut must be > 2^(1/6) * lj_sigma so the "
+                "attractive branch of LJ is exposed"
+            )
         if not (0.0 < float(self.min_separation) <= 1.0):
             raise ValueError("min_separation must be in (0, 1]")
         if float(self.init_step_sigma) <= 0.0:

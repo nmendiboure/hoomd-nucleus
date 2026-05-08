@@ -155,18 +155,44 @@ def _make_pair_force(ptc, include_nucleolus_attraction: bool, epsilon_scale: flo
                 )
                 pair.r_cut[(chrom_type, nuc_type)] = float(ptc.r_cut_chromatin_nucleolus)
 
+        # Sir3-mediated telomere-telomere clustering. Off during FIRE core
+        # to avoid trapping build-time overlaps in attractive wells; on for
+        # FIRE full + production so telomere foci can equilibrate.
+        eps_tt = float(ptc.telomere_pair_epsilon)
+        if eps_tt > 0.0:
+            pair.params[("telo", "telo")] = dict(epsilon=eps_tt, sigma=sigma)
+            pair.r_cut[("telo", "telo")] = float(ptc.telomere_pair_r_cut)
+
     return pair
 
 
 def _make_wall_force(ptc):
+    """Inner spherical wall, with per-type behaviour.
+
+    Non-telomere chromatin: WCA (purely repulsive, r_cut at the LJ minimum)
+    so beads cannot leave the nuclear envelope. Telomeres: same wall with
+    an extended r_cut, exposing the attractive branch of LJ. The minimum
+    of the LJ falls at d = 2^(1/6) * sigma_telo from the wall, where
+    sigma_telo is chosen so that minimum lands exactly at the radial
+    target r = telomere_target_radius_fraction * R_nuc. The r^-12 branch
+    keeps telomeres from crashing into the membrane regardless of the
+    well depth telomere_tether_epsilon.
+    """
     sigma = float(ptc.lj_sigma)
     eps = float(ptc.lj_epsilon)
     r_wca = float(ptc.lj_r_cut) if float(ptc.lj_r_cut) > 0.0 else 2 ** (1 / 6) * sigma
 
-    walls = [hoomd.wall.Sphere(radius=float(ptc.nucleus_radius), inside=True, open=False)]
+    R_nuc = float(ptc.nucleus_radius)
+    d_min = (1.0 - float(ptc.telomere_target_radius_fraction)) * R_nuc
+    sigma_telo = d_min / (2 ** (1 / 6))
+    eps_telo = float(ptc.telomere_tether_epsilon)
+    r_cut_telo = 3.0 * sigma_telo
+
+    walls = [hoomd.wall.Sphere(radius=R_nuc, inside=True, open=False)]
     wall = hoomd.md.external.wall.ForceShiftedLJ(walls=walls)
     wall.params.default = dict(epsilon=eps, sigma=sigma, r_cut=r_wca)
     wall.params["spb"] = dict(epsilon=0.0, sigma=sigma, r_cut=0.0)
+    wall.params["telo"] = dict(epsilon=eps_telo, sigma=sigma_telo, r_cut=r_cut_telo)
     return wall
 
 
@@ -178,8 +204,9 @@ def _make_custom_fields(ptc):
     into the nucleolar ellipsoid, plus an exclusion potential that pushes
     the rest of the chromatin out.
 
-    Telomere confinement is not a field anymore: telomeres run on a
-    hoomd.md.manifold.Sphere via rattle integrators (see _telomere_manifold).
+    Telomere confinement is handled inside _make_wall_force: the spherical
+    wall exposes its LJ attractive branch only for the 'telo' type, with
+    sigma chosen so the minimum sits at the radial target.
     """
     axes = (float(ptc.nucleolus_a), float(ptc.nucleolus_b), float(ptc.nucleolus_c))
 
@@ -197,12 +224,6 @@ def _make_custom_fields(ptc):
         exclusion_k=exclusion_k,
         exclusion_typeids=[gn.BEAD_TYPES.index(t) for t in gn.NON_NUCLEOLAR_CHROMATIN_TYPES],
     )]
-
-
-def _telomere_manifold(ptc):
-    """Inner peripheral sphere on which telomeres are rattle-constrained."""
-    R_telo = float(ptc.telomere_target_radius_fraction) * float(ptc.nucleus_radius)
-    return hoomd.md.manifold.Sphere(r=R_telo, P=(0.0, 0.0, 0.0))
 
 
 def _set_langevin_gamma(langevin, particle_types, gamma):
@@ -488,7 +509,6 @@ def _run_fire_for_replicate(
     simulation.operations.computes.append(thermo)
 
     core_forces, full_forces = _make_fire_forces(ptc, loops)
-    manifold = _telomere_manifold(ptc)
 
     def make_fire_writer(mode: str):
         return hoomd.write.GSD(
@@ -511,8 +531,6 @@ def _run_fire_for_replicate(
         thermo=thermo,
         forces=core_forces,
         spb_idx=spb_idx,
-        telo_ids=telo_ids,
-        manifold=manifold,
         n_blocks=int(ptc.n_fire_core_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} core",
@@ -526,8 +544,6 @@ def _run_fire_for_replicate(
         thermo=thermo,
         forces=full_forces,
         spb_idx=spb_idx,
-        telo_ids=telo_ids,
-        manifold=manifold,
         n_blocks=int(ptc.n_fire_full_blocks),
         n_steps=int(ptc.n_fire_steps),
         label=f"{label} full",
@@ -547,10 +563,7 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
     simulation.create_state_from_gsd(calib_traj_path)
 
     group_all = hoomd.filter.All()
-    telo_tags = [int(t) for t in telo_ids]
-    group_telo = hoomd.filter.Tags(telo_tags)
-    group_pinned = hoomd.filter.Tags([int(spb_idx)] + telo_tags)
-    group_bulk = hoomd.filter.SetDifference(f=group_all, g=group_pinned)
+    group_mobile = hoomd.filter.SetDifference(f=group_all, g=hoomd.filter.Tags([int(spb_idx)]))
 
     harmonic_bonds, harmonic_angles = _make_bond_forces(
         ptc,
@@ -563,24 +576,17 @@ def _make_production_simulation(device, ptc, calib_traj_path: str, spb_idx: int,
         _make_wall_force(ptc),
     ] + _make_custom_fields(ptc)
 
-    # Bulk chromatin: standard Langevin. Telomeres: rattle.Langevin on the
-    # peripheral sphere manifold (GPU-native, exact constraint).
-    langevin_bulk = hoomd.md.methods.Langevin(filter=group_bulk, kT=float(ptc.lj_kt))
-    _set_langevin_gamma(langevin_bulk, gn.BEAD_TYPES, float(ptc.langevin_gamma))
-    langevin_telo = hoomd.md.methods.rattle.Langevin(
-        filter=group_telo,
-        kT=float(ptc.lj_kt),
-        manifold_constraint=_telomere_manifold(ptc),
-        tolerance=float(ptc.rattle_tolerance),
-    )
-    _set_langevin_gamma(langevin_telo, gn.BEAD_TYPES, float(ptc.langevin_gamma))
+    # Single Langevin for the whole mobile set. Telomere peripheral
+    # tethering is enforced by the per-type LJ wall (see _make_wall_force);
+    # no rattle constraint solver is needed.
+    langevin = hoomd.md.methods.Langevin(filter=group_mobile, kT=float(ptc.lj_kt))
+    _set_langevin_gamma(langevin, gn.BEAD_TYPES, float(ptc.langevin_gamma))
 
     simulation.operations.integrator = hoomd.md.Integrator(
         dt=float(ptc.dt_langevin),
-        methods=[langevin_bulk, langevin_telo],
+        methods=[langevin],
         forces=full_forces,
     )
-    group_mobile = hoomd.filter.SetDifference(f=group_all, g=hoomd.filter.Tags([int(spb_idx)]))
     simulation.state.thermalize_particle_momenta(filter=group_mobile, kT=float(ptc.lj_kt))
     return simulation, group_all
 

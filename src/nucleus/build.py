@@ -679,17 +679,6 @@ def set_chromosomes(protocol, npz_path=None):
         R_clip=R_clip, target_sep=0.85, n_iter=20,
     )
 
-    # Re-project telomeres onto the rattle manifold (the relax pass is
-    # allowed to nudge them off the sphere; rattle.NVE / rattle.Langevin
-    # require positions to start on the constraint to within tolerance).
-    R_telo = float(protocol.telomere_target_radius_fraction) * R
-    for gid in telo_ids:
-        gid_i = int(gid)
-        p = positions[gid_i]
-        n = math.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
-        if n > 1e-12:
-            positions[gid_i] = p * (R_telo / n)
-
     # --- Off-chain rDNA copies (deferred so they do not crowd the rDNA  --
     # --- chain or compete with bridges for surface space)               --
     if n_rdna_copies > 0:
@@ -853,8 +842,6 @@ def fire_calibration(
     forces,
     tol=None,
     spb_idx=None,
-    telo_ids=None,
-    manifold=None,
     n_blocks=None,
     n_steps=None,
     max_displacement=None,
@@ -863,11 +850,11 @@ def fire_calibration(
 ):
     """Run a capped FIRE minimization while keeping the SPB fixed.
 
-    The bulk chromatin is integrated with DisplacementCapped (which bounds
-    per-step motion against initial high-force overlaps). When `telo_ids`
-    and `manifold` are provided, telomeres are integrated separately with
-    rattle.NVE so they remain exactly on the peripheral sphere instead of
-    being pulled inward by the WCA wall.
+    Every mobile particle (including telomeres) is integrated with a
+    single DisplacementCapped method, which bounds per-step motion
+    against initial high-force overlaps. Telomeres are pulled to their
+    radial target by the per-type LJ branch of the spherical wall
+    (see run._make_wall_force), so no constraint integrator is needed.
     """
     import hoomd
 
@@ -883,24 +870,14 @@ def fire_calibration(
         return
 
     group_all = hoomd.filter.All()
-    pinned_tags = [int(spb_idx)]
-    if telo_ids is not None and manifold is not None:
-        pinned_tags.extend(int(t) for t in telo_ids)
-    group_pinned = hoomd.filter.Tags(pinned_tags)
-    group_bulk = hoomd.filter.SetDifference(f=group_all, g=group_pinned)
+    group_mobile = hoomd.filter.SetDifference(f=group_all, g=hoomd.filter.Tags([int(spb_idx)]))
 
     methods = [
         hoomd.md.methods.DisplacementCapped(
-            filter=group_bulk,
+            filter=group_mobile,
             maximum_displacement=max_displacement,
         )
     ]
-    if telo_ids is not None and manifold is not None:
-        methods.append(hoomd.md.methods.rattle.NVE(
-            filter=hoomd.filter.Tags([int(t) for t in telo_ids]),
-            manifold_constraint=manifold,
-            tolerance=float(ptc.rattle_tolerance),
-        ))
 
     fire = hoomd.md.minimize.FIRE(
         dt=float(ptc.dt_fire),
