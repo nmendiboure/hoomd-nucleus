@@ -4,7 +4,7 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              5000      # bp / bead
+bin_size:              2000      # bp / bead
 
 # Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
 #   (A) Set nucleus_radius_um (physical radius in microns; yeast = 1.0) and
@@ -14,7 +14,7 @@ bin_size:              5000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.10
+nucleus_phi:           0.08
 nucleus_radius:        null
 
 # Inter-replicate phi variability. Models inter-cellular variability in
@@ -27,11 +27,11 @@ nucleus_radius:        null
 # share a particle frame of identical shape (required for Hi-C aggregation).
 # Smaller phi <-> larger nucleus / lower density; bigger phi <-> smaller
 # nucleus / higher density.
-phi_jitter_enable:        false
-phi_jitter_distribution:  uniform   # 'uniform' or 'gaussian'
+phi_jitter_enable:        true
+phi_jitter_distribution:  gaussian  # 'uniform' or 'gaussian'
 phi_jitter_min:           0.05
 phi_jitter_max:           0.10
-phi_jitter_std:           0.01     # only for 'gaussian'
+phi_jitter_std:           0.008     # only for 'gaussian'
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
@@ -72,11 +72,11 @@ min_separation:       0.85
 init_step_sigma:      0.5
 
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
-k_backbone:   200.0
+k_backbone:   100.0
 r0_backbone:    1.0
-k_cen_spb:     10.0
+k_cen_spb:     15.0
 r0_cen_spb:     3.0
-k_angle:        2.0
+k_angle:        3.0
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -87,12 +87,30 @@ r_cut_chromatin_nucleolus:     1.122462
 nucleolar_field_k:             20   # rDNA anchor inside the ellipsoid
 nucleolus_exclusion_k:         20   # pushes non-rdna chromatin out
 
-# ─── Telomere manifold confinement ─────────────────────────── [tunable] ────
-# Telomeres are integrated on a hoomd.md.manifold.Sphere of radius
-# telomere_target_radius_fraction * nucleus_radius, using rattle.NVE during
-# FIRE and rattle.Langevin during production. No Python-side custom force.
-telomere_target_radius_fraction:    0.88
-rattle_tolerance:                   1.0e-5
+# ─── Telomere peripheral tether ───────────────────────────── [tunable] ────
+# Soft radial tether: the spherical wall exposes the attractive branch of
+# its LJ only for the 'telo' bead type, with sigma chosen so the well
+# minimum lands at telomere_target_radius_fraction * nucleus_radius. The
+# r^-12 branch keeps telomeres from crashing into the membrane regardless
+# of well depth. telomere_tether_epsilon (kT) tunes how strongly telomeres
+# are held at the periphery: ~0.05 = loose (frequent excursions inward),
+# ~0.1 = G2/M-like (~70-90% zone-I residence, matches Hediger 2002 / Bupp
+# 2008), ~1.0 = near-permanent attachment.
+telomere_target_radius_fraction:    0.82
+telomere_tether_epsilon:            0.1
+
+# ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
+# Sir3-mediated attractive override on the (telo, telo) pair, on top of
+# the WCA repulsion. Without it, peripheral telomeres spread roughly
+# uniformly on the tether shell; with it, they form the ~6-8 foci of ~4
+# telomeres each observed in G2/M (Gotta 1996, Hoze & Holcman 2013).
+# Same ForceShiftedLJ form as the rDNA-rDNA attraction. Set epsilon to
+# 0.0 to disable (telomeres remain WCA-only). ~0.5 reproduces the
+# wild-type cluster-size distribution; ~1.0 approaches quiescence
+# hyperclusters (Guidi 2015); > 2 collapses all 32 telomeres into one
+# mega-cluster (non-physiological).
+telomere_pair_epsilon:              0.5
+telomere_pair_r_cut:                2.5
 
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
@@ -101,15 +119,16 @@ rattle_tolerance:                   1.0e-5
 # truncated-exponential. Anchors are forbidden on cen/telo windows and rDNA;
 # loops cannot span a centromere or overlap each other.
 
-loops_enable:                  false
-loops_mean_spacing_kb:         10.0      # average spacing between loops
-loops_size_min_kb:              5.0      # avoid tiny local loops
-loops_size_max_kb:             30.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            10.0      # most loops remain short
+loops_enable:                  true
+loops_mean_spacing_kb:         14.0      # average spacing between loops
+loops_size_min_kb:              6.0      # avoid tiny local loops
+loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            10.0       # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
 loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
 loops_bond_k:                   5.0      # weak/moderate harmonic loop restraint
+
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
 lj_epsilon:  1.0
@@ -127,15 +146,15 @@ seconds_per_tau:  0.0
 # fire_core_epsilon_scale softens the WCA repulsion during the core phase
 # (polychrom-style soft start). Build-time overlaps relax gently before the
 # full pair force is restored in the full phase / production.
-fire_core_epsilon_scale: 0.05
-dt_fire:               0.0005
-force_fire:            true
-fire_tol:              1.0e-2
-fire_max_displacement: 0.05
-n_fire_core_blocks:    25
-n_fire_full_blocks:    25
-n_fire_steps:          1000
-fire_dump_period:      5000
+fire_core_epsilon_scale:  0.05
+dt_fire:                  0.0005
+force_fire:               true
+fire_tol:                 1.0e-2
+fire_max_displacement:    0.05
+n_fire_core_blocks:       30
+n_fire_full_blocks:       30
+n_fire_steps:             1000
+fire_dump_period:         5000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
@@ -147,7 +166,7 @@ nlist_buffer:          0.8
 dt_langevin:             0.01
 n_run_steps:          200_000
 run_dump_period:        2_000
-production_replicates:     27
+production_replicates:     44
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
@@ -173,7 +192,7 @@ debug_attempt:             0
 #                                maps (recommended when n_frames per replicate
 #                                is small, ≲100).
 hic_enable:            true
-hic_contact_radius:    2.0
+hic_contact_radius:    1.5
 hic_gaussian_sigma:    null
 hic_frame_start:       0
 hic_frame_stop:        null
