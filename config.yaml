@@ -14,7 +14,7 @@ bin_size:              2000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.08
+nucleus_phi:           0.10
 nucleus_radius:        null
 
 # Inter-replicate phi variability. Models inter-cellular variability in
@@ -29,9 +29,9 @@ nucleus_radius:        null
 # nucleus / higher density.
 phi_jitter_enable:        true
 phi_jitter_distribution:  gaussian  # 'uniform' or 'gaussian'
-phi_jitter_min:           0.05
-phi_jitter_max:           0.10
-phi_jitter_std:           0.008     # only for 'gaussian'
+phi_jitter_min:           0.07
+phi_jitter_max:           0.13
+phi_jitter_std:           0.007     # only for 'gaussian'
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
@@ -166,7 +166,7 @@ nlist_buffer:          0.8
 dt_langevin:             0.01
 n_run_steps:          200_000
 run_dump_period:        2_000
-production_replicates:     44
+production_replicates:     80
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
