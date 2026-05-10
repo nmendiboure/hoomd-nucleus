@@ -1172,10 +1172,11 @@ def _render_resolution(
             ignore_diagonal=bool(ignore_diagonal),
             ignore_neighbors=int(ignore_neighbors),
         )
-        if str(normalize).lower() == "probability":
-            display_balanced = bal / max(int(n_frames), 1)
-        else:
-            display_balanced = bal
+        # ICE balancing (cooler.balance_cooler with rescale_marginals=True)
+        # already produces probability-like values whose row marginals are
+        # ~1, so dividing by n_frames here would double-normalise and push
+        # the dynamic range ~log10(n_frames) below the experimental scale.
+        display_balanced = bal
 
     bins_path = os.path.join(hic_dir, f"map_{suffix}_bins.tsv")
     _write_bins_tsv(bins_path, chr_id=chr_id, typeid=typeid, bin_size=int(bin_size))
