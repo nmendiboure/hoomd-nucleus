@@ -4,7 +4,7 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              2000      # bp / bead
+bin_size:              1000      # bp / bead
 
 # Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
 #   (A) Set nucleus_radius_um (physical radius in microns; yeast = 1.0) and
@@ -76,7 +76,7 @@ k_backbone:   100.0
 r0_backbone:    1.0
 k_cen_spb:     15.0
 r0_cen_spb:     3.0
-k_angle:        3.0
+k_angle:        1.5
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -120,14 +120,14 @@ telomere_pair_r_cut:                2.5
 # loops cannot span a centromere or overlap each other.
 
 loops_enable:                  true
-loops_mean_spacing_kb:         14.0      # average spacing between loops
-loops_size_min_kb:              6.0      # avoid tiny local loops
-loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            10.0       # most loops remain short
+loops_mean_spacing_kb:         40.0      # average spacing between loops
+loops_size_min_kb:             10.0     # avoid tiny local loops
+loops_size_max_kb:             30.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            15.0       # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
 loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
-loops_bond_k:                   5.0      # weak/moderate harmonic loop restraint
+loops_bond_k:                   1.5      # weak/moderate harmonic loop restraint
 
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
@@ -165,8 +165,8 @@ nlist_buffer:          0.8
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:             0.01
 n_run_steps:          200_000
-run_dump_period:        2_000
-production_replicates:     80
+run_dump_period:        5_000
+production_replicates:     20
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
