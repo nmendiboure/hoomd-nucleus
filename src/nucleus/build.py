@@ -726,9 +726,9 @@ def set_chromosomes(protocol, npz_path=None):
         s = int(starts[c])
         for i in range(int(l_poly[c]) - 1):
             backbone_bonds.append([s + i, s + i + 1])
-    backbone_bonds = np.array(backbone_bonds, dtype=np.int32)
+    backbone_bonds = np.array(backbone_bonds, dtype=np.uint32)
     cen_spb_bonds = np.array(
-        [[int(cen_ids[c]), spb_idx] for c in range(gn.N_CHR)], dtype=np.int32,
+        [[int(cen_ids[c]), spb_idx] for c in range(gn.N_CHR)], dtype=np.uint32,
     )
     bonds_group = np.vstack([backbone_bonds, cen_spb_bonds])
     bonds_typeid = np.concatenate([
@@ -742,7 +742,7 @@ def set_chromosomes(protocol, npz_path=None):
         s = int(starts[c])
         for i in range(int(l_poly[c]) - 2):
             angles_group.append([s + i, s + i + 1, s + i + 2])
-    angles_group = np.array(angles_group, dtype=np.int32)
+    angles_group = np.array(angles_group, dtype=np.uint32)
     angles_typeid = np.zeros(len(angles_group), dtype=np.uint32)
 
     # --- GSD frame --------------------------------------------------------

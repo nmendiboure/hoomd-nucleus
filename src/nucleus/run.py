@@ -428,9 +428,9 @@ def _inject_loop_bonds_into_frame(frame, loops):
     smc_typeid = bond_types.index("smc")
 
     n0 = int(frame.bonds.N)
-    old_group = np.asarray(frame.bonds.group, dtype=np.int32).reshape((n0, 2))
+    old_group = np.asarray(frame.bonds.group, dtype=np.uint32).reshape((n0, 2))
     old_typeid = np.asarray(frame.bonds.typeid, dtype=np.uint32).reshape((n0,))
-    loop_group = np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.int32)
+    loop_group = np.array([[int(a), int(b)] for (a, b, _) in loops], dtype=np.uint32)
     loop_typeid = np.full(len(loops), int(smc_typeid), dtype=np.uint32)
 
     frame.bonds.N = n0 + len(loops)
@@ -929,38 +929,18 @@ def _run_debug_single(device, ptc, out: str, rep_idx: int, attempt: int) -> list
     return [payload]
 
 
-def _run_sequential(device, ptc, out: str, n_reps: int, max_retries: int) -> list[dict]:
-    """Sequential driver with per-replicate retry on transient crashes."""
+def _run_sequential(device, ptc, out: str, n_reps: int) -> list[dict]:
+    """Sequential driver (SIZE=1). Exceptions propagate with full traceback —
+    no retry, no error_log writing. Use MPI mode (SIZE>1) for resilient runs
+    with retry and error_log capture.
+    """
     manifest = []
-    failures: list[dict] = []
     for rep_idx in range(n_reps):
-        for attempt in range(max_retries + 1):
-            try:
-                payload = _run_one_replicate(
-                    device=device, ptc_base=ptc, outdir=out,
-                    rep_idx=rep_idx, attempt=attempt,
-                )
-                manifest.append(payload)
-                break
-            except Exception as exc:
-                seeds = _replicate_seeds(int(ptc.seed), int(rep_idx), attempt=int(attempt))
-                payload = _build_failure_payload(rep_idx, attempt, n_reps, seeds, exc)
-                _write_error_entry(out, payload)
-                if attempt < max_retries:
-                    warn("rep", f"rep {rep_idx + 1:>3}/{n_reps} attempt {attempt} FAILED "
-                                f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]}) -> "
-                                f"retrying ({attempt + 1}/{max_retries})")
-                else:
-                    failures.append({
-                        "rep_idx": rep_idx,
-                        "attempts": attempt + 1,
-                        "last_error": payload["exception_msg"],
-                    })
-                    warn("rep", f"rep {rep_idx + 1:>3}/{n_reps} GAVE UP after "
-                                f"{max_retries + 1} attempts ({type(exc).__name__})")
-    if failures:
-        warn("run", f"{len(failures)}/{n_reps} replicate(s) failed permanently; "
-                    f"see {os.path.basename(_error_log_path(out))}")
+        payload = _run_one_replicate(
+            device=device, ptc_base=ptc, outdir=out,
+            rep_idx=rep_idx, attempt=0,
+        )
+        manifest.append(payload)
     return manifest
 
 
@@ -1181,7 +1161,7 @@ def run(config_path: str, outdir: str = None):
             )
     elif SIZE == 1:
         device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
-        manifest = _run_sequential(device, ptc, out, n_reps, max_retries)
+        manifest = _run_sequential(device, ptc, out, n_reps)
     elif RANK == 0:
         # Master does no HOOMD work; it only dispatches and collects.
         manifest = _run_master(n_reps, out, max_retries)
