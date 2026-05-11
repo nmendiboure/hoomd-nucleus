@@ -7,7 +7,7 @@ dependencies:
   - python=3.11
 
   # HOOMD-blue (pin: GPU build of 6.1.1; compiled against pybind11 + Eigen3).
-  - hoomd=6.1.1=*cpu*
+  - hoomd=7.0.1=*cpu*
 
   # Native plugin build chain (compile hoomd_ellipsoid against the conda HOOMD).
   - cmake>=3.18
@@ -22,7 +22,7 @@ dependencies:
   - mpi4py=4.*
 
   # Numerics + I/O.
-  - gsd=4.2.*
+  - gsd=5.0.*
   - h5py=3.11.*
   - matplotlib=3.9.*
   - numpy=2.0.*
