@@ -6,7 +6,7 @@ project(hoomd_ellipsoid LANGUAGES CXX)
 #   $CONDA_PREFIX/lib/cmake/hoomd/HOOMDConfig.cmake
 # Pass -DCMAKE_PREFIX_PATH=$CONDA_PREFIX (or use build.sh).
 # ----------------------------------------------------------------------------
-find_package(HOOMD 6.0 CONFIG REQUIRED)
+find_package(HOOMD 7.0 CONFIG REQUIRED)
 
 
 # ----------------------------------------------------------------------------
