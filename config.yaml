@@ -121,9 +121,9 @@ telomere_pair_r_cut:                2.5
 
 loops_enable:                  true
 loops_mean_spacing_kb:         40.0      # average spacing between loops
-loops_size_min_kb:             10.0     # avoid tiny local loops
-loops_size_max_kb:             30.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            15.0       # most loops remain short
+loops_size_min_kb:             10.0      # avoid tiny local loops
+loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            15.0      # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
 loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
@@ -166,7 +166,7 @@ nlist_buffer:          0.8
 dt_langevin:             0.01
 n_run_steps:          200_000
 run_dump_period:        5_000
-production_replicates:     20
+production_replicates:      1
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
