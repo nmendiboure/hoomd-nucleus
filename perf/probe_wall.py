@@ -64,6 +64,22 @@ def _make_sim_with_walls(calib_path: str, ptc, *, wall_variant: str):
         forces = [bonds, angles, pair, wall]
     elif wall_variant == "no-wall":
         forces = [bonds, angles, pair]
+    elif wall_variant == "custom":
+        from hoomd_ellipsoid import SphericalWallLJ
+        d_min = (1.0 - float(ptc.telomere_target_radius_fraction)) * R_nuc
+        sigma_telo = d_min / (2 ** (1 / 6))
+        eps_telo = float(ptc.telomere_tether_epsilon)
+        r_cut_telo = 3.0 * sigma_telo
+        eps_per_type, sig_per_type, rcut_per_type = [], [], []
+        for t in gn.BEAD_TYPES:
+            if t == "spb":
+                eps_per_type.append(0.0); sig_per_type.append(sigma); rcut_per_type.append(0.0)
+            elif t == "telo":
+                eps_per_type.append(eps_telo); sig_per_type.append(sigma_telo); rcut_per_type.append(r_cut_telo)
+            else:
+                eps_per_type.append(eps); sig_per_type.append(sigma); rcut_per_type.append(r_wca)
+        wall = SphericalWallLJ(radius=R_nuc, epsilon=eps_per_type, sigma=sig_per_type, r_cut=rcut_per_type)
+        forces = [bonds, angles, pair, wall]
     else:
         raise ValueError(wall_variant)
 
@@ -88,7 +104,7 @@ def main():
 
     calib, ptc = _find_calib(args.bench_out)
     print(f"[wallprobe] calib: {calib}")
-    for variant in ["full", "wca-only", "lj-only", "no-wall"]:
+    for variant in ["full", "wca-only", "lj-only", "no-wall", "custom"]:
         sim = _make_sim_with_walls(calib, ptc, wall_variant=variant)
         sim.run(args.warmup)
         t0 = time.time()
