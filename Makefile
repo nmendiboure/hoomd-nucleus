@@ -76,7 +76,6 @@ help:
 	@echo "    hoomd-fast   clone + recompile HOOMD from source into the env"
 	@echo "    rebuild      fast post-branch-switch: pip + plugin (~30 s)"
 	@echo "    doctor       env health check"
-	@echo "    bench        run perf/bench.py (single replicate, ~2 min)"
 	@echo "    clean        wipe plugin build artefacts"
 	@echo "    clean-plugin same as clean"
 	@echo "    clean-hoomd  wipe the HOOMD source clone"
@@ -157,9 +156,6 @@ doctor:
 	@printf "nucleus:    "; $(PYTHON) -c "import nucleus; print(nucleus.__file__)" 2>&1
 	@printf "mpi4py:     "; $(PYTHON) -c "from mpi4py import MPI; print('size=', MPI.COMM_WORLD.Get_size(), 'rank=', MPI.COMM_WORLD.Get_rank())" 2>&1
 
-# --- Benchmark --------------------------------------------------------------
-bench:
-	@PYTHONPATH="$(PWD)/src" $(PYTHON) perf/bench.py --label make-bench
 
 # --- Cleanup ----------------------------------------------------------------
 clean: clean-plugin
