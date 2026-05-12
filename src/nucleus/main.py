@@ -15,6 +15,7 @@ The subcommands are:
     run                     run the simulation.
     hic                     generate Hi-C maps from simulation output.
     compare                 compare a simulated balanced map to an experimental one.
+    render                  render a GSD trajectory to PNG / PNG-sequence / MP4.
 
 
 """

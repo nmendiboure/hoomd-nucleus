@@ -30,6 +30,11 @@ dependencies:
   - scipy=1.13.*
   - tqdm=4.67.*
 
+  # Visualisation: fresnel is the ray-tracing renderer used by `nucleus render`.
+  # Same upstream as hoomd-blue, native GSD support, free.
+  - fresnel
+  - pillow
+
   # Notebooks (optional but useful for analysis sessions).
   - ipython
   - jupyter
