@@ -31,9 +31,13 @@ dependencies:
   - tqdm=4.67.*
 
   # Visualisation: fresnel is the ray-tracing renderer used by `nucleus render`.
-  # Same upstream as hoomd-blue, native GSD support, free.
+  # Same upstream as hoomd-blue, native GSD support, free. imageio + the
+  # ffmpeg plugin encode the PNG frame sequence into an .mp4 when
+  # `nucleus render --animate --mp4` is invoked.
   - fresnel
   - pillow
+  - imageio
+  - imageio-ffmpeg
 
   # Notebooks (optional but useful for analysis sessions).
   - ipython
