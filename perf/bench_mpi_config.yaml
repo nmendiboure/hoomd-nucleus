@@ -1,0 +1,121 @@
+# MPI smoke-test config: 4 small replicates so we exercise the dispatcher.
+
+seed:                  42
+bin_size:              2000
+
+nucleus_radius_um:     1.0
+nucleus_phi:           0.10
+nucleus_radius:        null
+
+phi_jitter_enable:        false
+phi_jitter_distribution:  gaussian
+phi_jitter_min:           0.07
+phi_jitter_max:           0.13
+phi_jitter_std:           0.015
+
+spb_wall_fraction:     0.95
+rabl_cen_shell:        3.5
+blender:               false
+notice_level:          0
+device:                cpu
+
+nucleolus_auto_axes:        true
+nucleolus_target_fraction:  0.30
+nucleolus_center_fraction:  0.55
+nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
+nucleolus_a:                14.0
+nucleolus_b:                14.0
+nucleolus_c:                14.0
+
+nucleolar_copies_count:      auto
+nucleolar_copies_occupancy:  0.20
+
+min_separation:       0.85
+init_step_sigma:      0.5
+
+k_backbone:   100.0
+r0_backbone:    1.0
+k_cen_spb:     20.0
+r0_cen_spb:     2.5
+k_angle:        1.2
+r0_angle:     180.0
+
+epsilon_nucleolus:             0.5
+r_cut_nucleolus:               2.5
+epsilon_chromatin_nucleolus:   1.0
+r_cut_chromatin_nucleolus:     1.122462
+nucleolar_field_k:             20
+nucleolus_exclusion_k:         20
+
+telomere_target_radius_fraction:    0.82
+telomere_tether_epsilon:            0.1
+telomere_pair_epsilon:              0.8
+telomere_pair_r_cut:                2.5
+
+loops_enable:                  true
+loops_mean_spacing_kb:         40.0
+loops_size_min_kb:             10.0
+loops_size_max_kb:             60.0
+loops_size_mean_kb:            16.0
+loops_exclude_cen_kb:           0.0
+loops_exclude_telo_kb:         10.0
+loops_min_gap_kb:              10.0
+loops_bond_k:                   1.0
+
+lj_epsilon:  1.0
+lj_sigma:    1.0
+lj_mass:     1.0
+lj_r_cut:    1.122462
+lj_kt:       1.0
+
+langevin_gamma:   1.0
+seconds_per_tau:  0.0
+
+fire_core_epsilon_scale:  0.05
+dt_fire:                  0.0005
+force_fire:               true
+fire_tol:                 1.0e-2
+fire_max_displacement:    0.05
+n_fire_core_blocks:       5
+n_fire_full_blocks:       5
+n_fire_steps:             1000
+fire_dump_period:         10_000
+
+nlist_buffer:          0.8
+
+dt_langevin:             0.01
+n_run_steps:           10_000
+run_dump_period:       10_000
+production_replicates:     4
+production_overwrite:    true
+max_retries:               0
+
+debug_rep_idx:             null
+debug_attempt:             0
+
+hic_enable:            false
+hic_contact_radius:    1.2
+hic_gaussian_sigma:    1.0
+hic_frame_start:       0
+hic_frame_stop:        null
+hic_frame_stride:      1
+hic_ignore_diagonal:   true
+hic_ignore_neighbors:  1
+hic_normalize:         probability
+hic_output_prefix:     hic
+hic_block_size:        512
+hic_plot_enable:       false
+hic_plot_dpi:          150
+hic_plot_formats:      [png]
+hic_rebin:             []
+hic_export_cooler:     false
+hic_compute_ps:        false
+hic_plot_oe:           false
+
+hic_balance_enable:        false
+hic_balance_mad_max:       3
+hic_balance_min_nnz:       5
+hic_balance_ignore_diags:  2
+hic_balance_tol:           1.0e-5
+hic_balance_max_iters:     200
+hic_balance_cis_only:      false
