@@ -695,7 +695,12 @@ def _balance_mcool_resolution(
 # ---------------------------------------------------------------------------
 
 def _compute_ps(matrix: np.ndarray, l_poly: np.ndarray, bin_size: int):
-    """Mean intra-chromosomal contact value vs. genomic separation."""
+    """Mean intra-chromosomal contact value vs. genomic separation.
+
+    NaN cells (bad bins from ICE balancing) are excluded both from the
+    numerator (nansum) and the denominator (count of finite cells), so the
+    function is safe on both raw and balanced matrices.
+    """
     M = np.asarray(matrix, dtype=np.float64)
     l_poly = np.asarray(l_poly, dtype=np.int64)
     if int(l_poly.sum()) != M.shape[0]:
@@ -711,8 +716,9 @@ def _compute_ps(matrix: np.ndarray, l_poly: np.ndarray, bin_size: int):
         block = M[offset:offset + n, offset:offset + n]
         for s in range(0, n):
             diag = np.diagonal(block, offset=s)
-            counts[s] += float(diag.sum())
-            pairs[s] += int(diag.size)
+            finite = np.isfinite(diag)
+            counts[s] += float(np.nansum(diag))
+            pairs[s] += int(finite.sum())
         offset += n
 
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -1246,7 +1252,12 @@ def _render_resolution(
     ps_plot_paths: list[str] = []
     n_separations = 0
     if compute_ps:
-        s_bp, P, pairs_per_s = _compute_ps(display_matrix, l_poly, int(bin_size))
+        # Prefer the balanced matrix when available: per-diagonal mean of
+        # ICE-corrected contacts is the canonical P(s) used by experimental
+        # cool files, and bias-corrects per-bin coverage. Fall back to the
+        # raw normalised matrix otherwise.
+        ps_basis = display_balanced if display_balanced is not None else display_matrix
+        s_bp, P, pairs_per_s = _compute_ps(ps_basis, l_poly, int(bin_size))
         n_separations = int((pairs_per_s > 0).sum())
         if plot_enable:
             ps_plot_paths = _plot_ps(
