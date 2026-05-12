@@ -4,7 +4,7 @@
 
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
-bin_size:              1000      # bp / bead
+bin_size:              2000      # bp / bead
 
 # Nucleus size — pick either (A) biological mode (recommended) or (B) explicit.
 #   (A) Set nucleus_radius_um (physical radius in microns; yeast = 1.0) and
@@ -31,7 +31,7 @@ phi_jitter_enable:        true
 phi_jitter_distribution:  gaussian  # 'uniform' or 'gaussian'
 phi_jitter_min:           0.07
 phi_jitter_max:           0.13
-phi_jitter_std:           0.007     # only for 'gaussian'
+phi_jitter_std:           0.015     # only for 'gaussian'
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # Centromeres are placed in a shell of radius [0.5, rabl_cen_shell] around the
@@ -39,7 +39,7 @@ spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
 # wider shell starts the cen_spb harmonic bonds in a heavily stretched state
 # and the chains attached to the centromeres can punch through the wall during
 # FIRE. The build clamps the effective r_max to r0_cen_spb + 2.
-rabl_cen_shell:        5.0       # initial centromere shell around the SPB
+rabl_cen_shell:        3.5       # initial centromere shell around the SPB
 blender:               true
 notice_level:          2
 device:                cpu    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
@@ -74,9 +74,9 @@ init_step_sigma:      0.5
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
 k_backbone:   100.0
 r0_backbone:    1.0
-k_cen_spb:     15.0
-r0_cen_spb:     3.0
-k_angle:        1.5
+k_cen_spb:     20.0
+r0_cen_spb:     2.5
+k_angle:        1.2
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -109,7 +109,7 @@ telomere_tether_epsilon:            0.1
 # wild-type cluster-size distribution; ~1.0 approaches quiescence
 # hyperclusters (Guidi 2015); > 2 collapses all 32 telomeres into one
 # mega-cluster (non-physiological).
-telomere_pair_epsilon:              0.5
+telomere_pair_epsilon:              0.8
 telomere_pair_r_cut:                2.5
 
 
@@ -121,13 +121,13 @@ telomere_pair_r_cut:                2.5
 
 loops_enable:                  true
 loops_mean_spacing_kb:         40.0      # average spacing between loops
-loops_size_min_kb:             10.0      # avoid tiny local loops
-loops_size_max_kb:             40.0      # allow some distal CAR-CAR loops
-loops_size_mean_kb:            15.0      # most loops remain short
+loops_size_min_kb:             10.0      # >= Kuhn length (~5 beads at 2 kb)
+loops_size_max_kb:             60.0      # allow some distal CAR-CAR loops
+loops_size_mean_kb:            16.0      # most loops remain short
 loops_exclude_cen_kb:           0.0      # avoid overconstraining pericentromeres first
-loops_exclude_telo_kb:         15.0      # avoid artificial end-looping
+loops_exclude_telo_kb:         10.0      # avoid artificial end-looping
 loops_min_gap_kb:              10.0      # avoid loop pileups
-loops_bond_k:                   1.5      # weak/moderate harmonic loop restraint
+loops_bond_k:                   1.0      # soft restraint -> smoother map, fewer punctual artifacts
 
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
@@ -154,7 +154,7 @@ fire_max_displacement:    0.05
 n_fire_core_blocks:       30
 n_fire_full_blocks:       30
 n_fire_steps:             1000
-fire_dump_period:         5000
+fire_dump_period:         10_000
 
 # ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
 # Cell-list buffer width (sigma). Larger buffer => fewer rebuilds (faster)
@@ -164,9 +164,9 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:             0.01
-n_run_steps:          200_000
-run_dump_period:        5_000
-production_replicates:      1
+n_run_steps:          400_000
+run_dump_period:       10_000
+production_replicates:    200
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
@@ -192,8 +192,8 @@ debug_attempt:             0
 #                                maps (recommended when n_frames per replicate
 #                                is small, ≲100).
 hic_enable:            true
-hic_contact_radius:    1.5
-hic_gaussian_sigma:    null
+hic_contact_radius:    1.2
+hic_gaussian_sigma:    1.0
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1
@@ -244,7 +244,7 @@ hic_plot_oe:               true
 # with a warning.
 hic_balance_enable:        true
 hic_balance_mad_max:       3         # exclude bins > mad_max MADs below the median marginal
-hic_balance_min_nnz:       10        # exclude bins with fewer non-zero pixels than this
+hic_balance_min_nnz:       5         # exclude bins with fewer non-zero pixels than this
 hic_balance_ignore_diags:  2         # diagonals masked from the balancing fit
 hic_balance_tol:           1.0e-5    # ICE convergence tolerance
 hic_balance_max_iters:     200       # ICE iteration cap
