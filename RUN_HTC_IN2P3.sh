@@ -3,10 +3,10 @@
 #SBATCH --output=output_%j.log
 #SBATCH --error=error_%j.log
 #SBATCH --nodes=1
-#SBATCH --ntasks=41
+#SBATCH --ntasks=33
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=64G
-#SBATCH --time=0-12:00:00
+#SBATCH --time=0-10:00:00
 #SBATCH --partition=htc
 
 YAML=/sps/lbmc/nmendibo/nucleus-src/config.yaml

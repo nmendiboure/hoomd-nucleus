@@ -45,7 +45,7 @@ notice_level:          2
 device:                cpu    # 'auto' (GPU then CPU fallback), 'cpu' or 'gpu' (force)
 
 # ─── Nucleolus ─────────────────────────────────────────────── [tunable] ────
-nucleolus_auto_axes:        true
+nucleolus_auto_axes:        false
 nucleolus_target_fraction:  0.30   # discrete S_nuc / nucleus volume fraction
 nucleolus_center_fraction:  0.55
 nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
@@ -166,7 +166,7 @@ nlist_buffer:          0.8
 dt_langevin:             0.01
 n_run_steps:          400_000
 run_dump_period:       10_000
-production_replicates:    200
+production_replicates:    100
 production_overwrite:    true
 # Crashed replicates (e.g. "particle no longer in box" on a stiff initial
 # geometry) are automatically retried with freshly perturbed seeds up to
@@ -192,8 +192,8 @@ debug_attempt:             0
 #                                maps (recommended when n_frames per replicate
 #                                is small, ≲100).
 hic_enable:            true
-hic_contact_radius:    1.2
-hic_gaussian_sigma:    1.0
+hic_contact_radius:    1.4
+hic_gaussian_sigma:    0.7
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1
