@@ -6,7 +6,7 @@ channels:
 dependencies:
   - python=3.11
 
-  # HOOMD-blue (pin: GPU build of 6.1.1; compiled against pybind11 + Eigen3).
+  # HOOMD: the conda-forge package
   - hoomd=7.0.1=*cpu*
 
   # Native plugin build chain (compile hoomd_ellipsoid against the conda HOOMD).
