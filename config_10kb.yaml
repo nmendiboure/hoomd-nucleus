@@ -83,7 +83,7 @@ telomere_pair_r_cut:                2.5
 # Auto-disabled by the validator at bin_size > 4 kb. The values below are
 # kept as documentation only; setting loops_enable: true here is silently
 # overridden to false.
-loops_enable:                  false
+loops_enable:                 false
 loops_mean_spacing_kb:        100.0
 loops_size_min_kb:             30.0
 loops_size_max_kb:            150.0
@@ -124,8 +124,8 @@ nlist_buffer:          0.8
 # across configs (Rouse time scales as N^2 b^2 — equilibration here is
 # already very fast).
 dt_langevin:             0.01
-n_run_steps:          400_000
-run_dump_period:       10_000
+n_run_steps:          500_000
+run_dump_period:        5_000
 production_replicates:    100
 production_overwrite:    true
 max_retries:               2
