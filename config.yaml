@@ -14,7 +14,7 @@ bin_size:              2000      # bp / bead
 #           nucleus_radius = R_um_nm / sigma_nm.
 #   (B) Set nucleus_radius (sigma units) directly. Overrides (A).
 nucleus_radius_um:     1.0
-nucleus_phi:           0.10
+nucleus_phi:           0.09
 nucleus_radius:        null
 
 # Inter-replicate phi variability. Models inter-cellular variability in
@@ -29,8 +29,8 @@ nucleus_radius:        null
 # nucleus / higher density.
 phi_jitter_enable:        true
 phi_jitter_distribution:  gaussian  # 'uniform' or 'gaussian'
-phi_jitter_min:           0.07
-phi_jitter_max:           0.13
+phi_jitter_min:           0.06
+phi_jitter_max:           0.12
 phi_jitter_std:           0.015     # only for 'gaussian'
 
 spb_wall_fraction:     0.95      # SPB pinned near the -X nuclear pole
