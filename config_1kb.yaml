@@ -1,0 +1,170 @@
+# hoomd-nucleus — mitotic S. cerevisiae nucleus
+# ─── RESOLUTION: 1 kb / bead (high-resolution) ────────────────────────────
+#
+# Predicted geometry at central nucleus_phi=0.09, nucleus_radius_um=1.0:
+#     N_beads           ~ 12 079 (full haploid effective genome)
+#     sigma_nm          ~ 39 nm  (derived from chromatin volume conservation)
+#     nucleus_radius    ~ 25 sigma (~1.0 micron)
+#
+# Resolution-specific choices (vs the 2 kb canonical config):
+#   - k_angle = L_p / sigma_nm with L_p = 60 nm (Arbona 2017 Bayesian fit)
+#       1.5 here vs 1.2 at 2 kb — chain is stiffer in sigma units because
+#       the bond length (1 sigma = 39 nm) is smaller than L_p.
+#   - r0_cen_spb keeps a ~125 nm physical tether: 3.0 sigma here.
+#   - hic_contact_radius kept at 1.5 sigma (~60 nm), consistent with the
+#       formaldehyde-effective reach (Cattoni 2017).
+#   - Cohesin loops fully resolved (median ~10 kb = 10 beads). Loop size
+#       distribution shifted to 5/12/50 kb to reflect biological median
+#       and minimum-Kuhn-length constraint.
+#
+# Sections marked [tunable] are the knobs that shape the model.
+# WCA / FIRE / metadata sections are usually left at their defaults.
+
+# ─── Geometry ──────────────────────────────────────────────── [tunable] ────
+seed:                  42
+bin_size:              1000      # bp / bead
+
+# Nucleus size (mode A: biological). See README §4 for the
+# sigma_nm = (8 phi / N)^(1/3) * R_um_nm derivation.
+nucleus_radius_um:     1.0
+nucleus_phi:           0.09
+nucleus_radius:        null
+
+# Inter-replicate phi variability — same biological range as 2 kb.
+phi_jitter_enable:        true
+phi_jitter_distribution:  gaussian
+phi_jitter_min:           0.06
+phi_jitter_max:           0.12
+phi_jitter_std:           0.015
+
+spb_wall_fraction:     0.95
+rabl_cen_shell:        4.0       # scaled with r0_cen_spb (= 3.0 + ~1 sigma)
+blender:               true
+notice_level:          2
+device:                cpu
+
+# ─── Nucleolus ─────────────────────────────────────────────── [tunable] ────
+nucleolus_auto_axes:        true
+nucleolus_target_fraction:  0.30
+nucleolus_center_fraction:  0.55
+nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
+nucleolus_a:                17.0   # fallback (auto_axes is true)
+nucleolus_b:                17.0
+nucleolus_c:                17.0
+
+# ─── Off-chain rDNA copies ─────────────────────────────────── [tunable] ────
+nucleolar_copies_count:      auto
+nucleolar_copies_occupancy:  0.20
+
+# ─── Initial off-lattice placement ────────────────── [rarely changed] ─────
+min_separation:       0.85
+init_step_sigma:      0.5
+
+# ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
+k_backbone:   100.0
+r0_backbone:    1.0
+k_cen_spb:     20.0
+r0_cen_spb:     3.0      # ~125 nm tether (sigma_nm ~ 39 nm)
+k_angle:        1.5      # L_p ~ 60 nm / sigma_nm ~ 39 nm
+r0_angle:     180.0
+
+# ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
+epsilon_nucleolus:             0.5
+r_cut_nucleolus:               2.5
+epsilon_chromatin_nucleolus:   1.0
+r_cut_chromatin_nucleolus:     1.122462
+nucleolar_field_k:             20
+nucleolus_exclusion_k:         20
+
+# ─── Telomere peripheral tether ───────────────────────────── [tunable] ────
+telomere_target_radius_fraction:    0.82
+telomere_tether_epsilon:            0.1
+
+# ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
+telomere_pair_epsilon:              0.8
+telomere_pair_r_cut:                2.5
+
+# ─── Static smc loops ──────────────────────────────────── [tunable] ────
+# At 1 kb, loops are fully bead-resolved (1 bead = 1 kb).
+# Median biological loop ~10-15 kb (Schalbetter 2017) -> 10-15 beads.
+loops_enable:                  true
+loops_mean_spacing_kb:         30.0      # tighter spacing — finer res supports more loops
+loops_size_min_kb:              5.0      # 5 beads ~ Kuhn length at this res
+loops_size_max_kb:             50.0
+loops_size_mean_kb:            12.0      # close to biological median
+loops_exclude_cen_kb:           0.0
+loops_exclude_telo_kb:          5.0      # ~5 beads from each end
+loops_min_gap_kb:               5.0
+loops_bond_k:                   1.0
+
+# ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
+lj_epsilon:  1.0
+lj_sigma:    1.0
+lj_mass:     1.0
+lj_r_cut:    1.122462
+lj_kt:       1.0
+
+# ─── Physical metadata ─────────────────────────────────────── [metadata] ───
+langevin_gamma:   1.0
+seconds_per_tau:  0.0
+
+# ─── FIRE calibration ──────────────────────────────────────── [tunable] ────
+fire_core_epsilon_scale:  0.05
+dt_fire:                  0.0005
+force_fire:               true
+fire_tol:                 1.0e-2
+fire_max_displacement:    0.05
+n_fire_core_blocks:       30
+n_fire_full_blocks:       30
+n_fire_steps:             1000
+fire_dump_period:         10_000
+
+# ─── Neighbor list ─────────────────────────────────────────── [tunable] ────
+nlist_buffer:          0.8
+
+# ─── Production ────────────────────────────────────────────── [tunable] ────
+# 2x more beads than 2 kb -> per-replicate cost ~2x. Steps kept at 400k,
+# Rouse equilibration time scales as N^2 b^2 so this resolution still
+# samples ~10-20 internal correlation times per replicate at dt=0.01.
+dt_langevin:             0.01
+n_run_steps:          400_000
+run_dump_period:       10_000
+production_replicates:    100
+production_overwrite:    true
+max_retries:               2
+
+debug_rep_idx:             null
+debug_attempt:             0
+
+# ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
+hic_enable:            true
+hic_contact_radius:    1.5       # ~59 nm (sigma_nm ~ 39)
+hic_gaussian_sigma:    0.75
+hic_frame_start:       0
+hic_frame_stop:        null
+hic_frame_stride:      1
+hic_ignore_diagonal:   true
+hic_ignore_neighbors:  1
+hic_normalize:         probability
+hic_output_prefix:     hic
+hic_block_size:        512
+hic_plot_enable:       true
+hic_plot_dpi:          300
+hic_plot_formats:      [pdf]
+
+# Multi-resolution rebinning.
+# Native 1 kb is the finest; rebin to typical experimental cool resolutions.
+hic_rebin:                 [2000, 5000, 10000, 20000, 50000]
+
+hic_export_cooler:         true
+hic_compute_ps:            true
+hic_plot_oe:               true
+
+# ─── Hi-C matrix balancing (ICE) ─────────────────────────── [tunable] ────
+hic_balance_enable:        true
+hic_balance_mad_max:       3
+hic_balance_min_nnz:       10        # higher N -> sparser matrix per row
+hic_balance_ignore_diags:  2
+hic_balance_tol:           1.0e-5
+hic_balance_max_iters:     200
+hic_balance_cis_only:      false
