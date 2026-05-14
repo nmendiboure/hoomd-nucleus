@@ -22,10 +22,10 @@ seed:                  42
 bin_size:              5000
 
 nucleus_radius_um:     1.0
-nucleus_phi:           0.09
+nucleus_phi:           0.07
 nucleus_radius:        null
 
-phi_jitter_enable:        true
+phi_jitter_enable:        false
 phi_jitter_distribution:  gaussian
 phi_jitter_min:           0.06
 phi_jitter_max:           0.12
@@ -57,9 +57,9 @@ init_step_sigma:      0.5
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
 k_backbone:   100.0
 r0_backbone:    1.0
-k_cen_spb:     20.0
+k_cen_spb:       30
 r0_cen_spb:     1.8      # ~120 nm tether (sigma_nm ~ 67 nm)
-k_angle:        0.9      # L_p ~ 60 nm / sigma_nm ~ 67 nm
+k_angle:        1.5
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -109,8 +109,8 @@ dt_fire:                  0.0005
 force_fire:               true
 fire_tol:                 1.0e-2
 fire_max_displacement:    0.05
-n_fire_core_blocks:       30
-n_fire_full_blocks:       30
+n_fire_core_blocks:       25
+n_fire_full_blocks:       25
 n_fire_steps:             1000
 fire_dump_period:         10_000
 
@@ -119,11 +119,11 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:             0.01
-n_run_steps:          400_000
+n_run_steps:          500_000
 run_dump_period:       10_000
 production_replicates:    100
 production_overwrite:    true
-max_retries:               2
+max_retries:                2
 
 debug_rep_idx:             null
 debug_attempt:             0
