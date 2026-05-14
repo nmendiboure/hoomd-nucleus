@@ -479,15 +479,34 @@ class Protocol:
                      "hic_balance_enable=true requires hic_export_cooler=true; "
                      "balancing will be skipped.")
 
-        # hic_rebin: each target must be a multiple of bin_size and >= bin_size.
+        # hic_rebin: each target must be strictly coarser than the native
+        # bin_size. Non-multiples are accepted: native beads are folded onto
+        # target bins via their genomic center (same convention as cooler
+        # uses on experimental Hi-C), so e.g. 5 kb on a 2 kb native is
+        # well-defined and produces a clean matrix. Targets <= bin_size are
+        # silently dropped with a warning rather than raising, so a config
+        # listing several resolutions across multiple runs (with different
+        # bin_size) does not have to be hand-edited each time.
         bin_size = int(self.bin_size)
+        valid_rebin: list[int] = []
         for target in self.hic_rebin:
             target = int(target)
             if target < bin_size:
-                raise ValueError(
+                warn(
+                    "hic",
                     f"hic_rebin entry {target} is smaller than bin_size {bin_size}; "
-                    f"the native binning must be finer than every requested rebin window."
+                    f"ignored (rebinning cannot increase resolution beyond the native one).",
                 )
+                continue
+            if target == bin_size:
+                warn(
+                    "hic",
+                    f"hic_rebin entry {target} equals bin_size; ignored (already the "
+                    f"native resolution).",
+                )
+                continue
+            valid_rebin.append(target)
+        self.hic_rebin = sorted(set(valid_rebin))
 
         if bool(self.loops_enable):
             # Cohesin loops in S. cerevisiae have a median size of ~10 kb,

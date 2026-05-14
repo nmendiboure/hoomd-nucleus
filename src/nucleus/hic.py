@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
 import time
 from typing import Iterable
@@ -444,27 +445,92 @@ def _accumulate_frame_contacts(
 # Rebinning
 # ---------------------------------------------------------------------------
 
-def _rebin_mapping(l_poly: np.ndarray, factor: int):
-    """Build the per-bead old->new index mapping and the new l_poly."""
-    l_poly = np.asarray(l_poly, dtype=np.int64)
-    new_l_poly = ((l_poly + factor - 1) // factor).astype(np.int32)
-    n_old = int(l_poly.sum())
+def _rebin_mapping(
+    l_poly_native: np.ndarray,
+    native_bin_bp: int,
+    target_bin_bp: int,
+    chr_lens_bp,
+):
+    """Build a per-native-bead -> target-bin mapping based on genomic coordinates.
+
+    The target resolution defines bins
+        [k * target_bin_bp, min((k+1) * target_bin_bp, chr_len_bp))
+    for k = 0 .. ceil(chr_len_bp / target_bin_bp) - 1, exactly as cooler
+    does on experimental Hi-C. Each native bead is assigned to the target
+    bin containing its genomic center, so the function handles any
+    target_bin_bp >= native_bin_bp regardless of whether it is an integer
+    multiple of the native bin size.
+
+    Returns
+    -------
+    mapping : (n_native,) int64
+        Global target-bin index for each native bead.
+    new_l_poly : (n_chroms,) int32
+        Number of target bins per chromosome.
+    """
+    if int(target_bin_bp) <= 0 or int(native_bin_bp) <= 0:
+        raise ValueError("bin sizes must be > 0")
+
+    l_poly_native = np.asarray(l_poly_native, dtype=np.int64)
+    chr_lens_bp = np.asarray(chr_lens_bp, dtype=np.int64)
+    if chr_lens_bp.shape[0] != l_poly_native.shape[0]:
+        raise ValueError(
+            f"chr_lens_bp has {chr_lens_bp.shape[0]} chromosomes but l_poly has "
+            f"{l_poly_native.shape[0]}"
+        )
+
+    new_l_poly = np.maximum(
+        1,
+        np.ceil(chr_lens_bp.astype(np.float64) / float(target_bin_bp)).astype(np.int64),
+    ).astype(np.int32)
+
+    n_old = int(l_poly_native.sum())
     mapping = np.empty(n_old, dtype=np.int64)
-    new_off = 0
+
+    half_native = 0.5 * float(native_bin_bp)
+    inv_target = 1.0 / float(target_bin_bp)
     old_off = 0
-    for n_old_c, n_new_c in zip(l_poly.tolist(), new_l_poly.tolist()):
-        mapping[old_off:old_off + n_old_c] = (np.arange(n_old_c) // factor) + new_off
-        old_off += int(n_old_c)
-        new_off += int(n_new_c)
+    new_off = 0
+    for c, n_native_raw in enumerate(l_poly_native.tolist()):
+        n_native = int(n_native_raw)
+        n_new = int(new_l_poly[c])
+        if n_native > 0:
+            i = np.arange(n_native, dtype=np.int64)
+            centers_bp = i.astype(np.float64) * float(native_bin_bp) + half_native
+            target_local = np.floor(centers_bp * inv_target).astype(np.int64)
+            np.clip(target_local, 0, n_new - 1, out=target_local)
+            mapping[old_off:old_off + n_native] = target_local + new_off
+        old_off += n_native
+        new_off += n_new
+
     return mapping, new_l_poly
 
 
-def _rebin_matrix(matrix: np.ndarray, l_poly: np.ndarray, factor: int):
-    """Aggregate a square contact matrix by groups of `factor` beads per chrom."""
-    if int(factor) == 1:
-        return np.asarray(matrix).copy(), np.asarray(l_poly, dtype=np.int32).copy()
+def _rebin_matrix(
+    matrix: np.ndarray,
+    l_poly_native: np.ndarray,
+    native_bin_bp: int,
+    target_bin_bp: int,
+    chr_lens_bp,
+):
+    """Aggregate a native-resolution contact matrix to `target_bin_bp`.
 
-    mapping, new_l_poly = _rebin_mapping(l_poly, int(factor))
+    The mapping is built from genomic coordinates (see `_rebin_mapping`),
+    so a non-integer ratio like 5 kb on a 2 kb native is handled exactly
+    the same way as cooler would rebin an experimental matrix: the native
+    bead whose center falls inside [k*target, (k+1)*target) lands in
+    target bin k. Native beads near a target-bin boundary go to a single
+    target bin (no fractional splitting).
+    """
+    if int(target_bin_bp) == int(native_bin_bp):
+        return (
+            np.asarray(matrix).copy(),
+            np.asarray(l_poly_native, dtype=np.int32).copy(),
+        )
+
+    mapping, new_l_poly = _rebin_mapping(
+        l_poly_native, int(native_bin_bp), int(target_bin_bp), chr_lens_bp,
+    )
     n_old = int(matrix.shape[0])
     n_new = int(new_l_poly.sum())
     if n_old != mapping.size:
@@ -515,22 +581,47 @@ def _build_resolution_dicts(
 ):
     """Return per-resolution dicts of (counts, l_poly, chr_id, typeid).
 
-    The native resolution is always present. Each rebin target must already
-    have been validated as a multiple of bin_size.
+    The native resolution is always present. Each rebin target must be
+    strictly greater than the native bin_size; smaller-or-equal targets are
+    skipped with a warning (the native resolution is finer than the
+    requested target, so rebinning would lose information or be a no-op).
+    Target sizes do not have to be integer multiples of the native bin size:
+    native beads are folded onto target bins via their genomic center
+    (cooler convention), so e.g. 5 kb on a 2 kb native is well-defined.
     """
-    resolutions = sorted({int(bin_size), *(int(t) for t in rebin_targets)})
+    bin_size = int(bin_size)
+    l_poly = np.asarray(l_poly, dtype=np.int64)
+    chr_lens_bp = np.asarray(
+        [int(gn.CHR_LENGTHS_BP[c]) for c in range(int(l_poly.shape[0]))],
+        dtype=np.int64,
+    )
 
-    counts_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(contact_sum_native)}
-    l_poly_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(l_poly, dtype=np.int32)}
-    chr_id_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(chr_id, dtype=np.int32)}
-    typeid_by_res: dict[int, np.ndarray] = {int(bin_size): np.asarray(typeid, dtype=np.int32)}
+    accepted_targets: list[int] = []
+    for raw in rebin_targets:
+        target = int(raw)
+        if target <= bin_size:
+            print(
+                f"[hic] WARNING: hic_rebin entry {target} <= bin_size {bin_size}; "
+                f"ignored (rebin target must be strictly coarser than the native "
+                f"resolution)."
+            )
+            continue
+        accepted_targets.append(target)
+
+    resolutions = sorted({bin_size, *accepted_targets})
+
+    counts_by_res: dict[int, np.ndarray] = {bin_size: np.asarray(contact_sum_native)}
+    l_poly_by_res: dict[int, np.ndarray] = {bin_size: np.asarray(l_poly, dtype=np.int32)}
+    chr_id_by_res: dict[int, np.ndarray] = {bin_size: np.asarray(chr_id, dtype=np.int32)}
+    typeid_by_res: dict[int, np.ndarray] = {bin_size: np.asarray(typeid, dtype=np.int32)}
 
     for res in resolutions:
-        if int(res) == int(bin_size):
+        if int(res) == bin_size:
             continue
-        factor = int(res) // int(bin_size)
-        mapping, new_l_poly = _rebin_mapping(l_poly, factor)
-        new_counts, _ = _rebin_matrix(contact_sum_native, l_poly, factor)
+        mapping, new_l_poly = _rebin_mapping(l_poly, bin_size, int(res), chr_lens_bp)
+        new_counts, _ = _rebin_matrix(
+            contact_sum_native, l_poly, bin_size, int(res), chr_lens_bp,
+        )
         counts_by_res[int(res)] = new_counts
         l_poly_by_res[int(res)] = new_l_poly
         chr_id_by_res[int(res)] = _rebin_chr_id(chr_id, mapping, int(new_l_poly.sum()))
