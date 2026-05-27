@@ -76,9 +76,9 @@ r_cut_chromatin_nucleolus:     1.122462
 nucleolar_field_k:             20
 nucleolus_exclusion_k:         20
 
-# ─── Telomere peripheral tether ───────────────────────────── [tunable] ────
-telomere_target_radius_fraction:    0.82
-telomere_tether_epsilon:            0.1
+# ─── Telomere manifold confinement ────────────────────────── [tunable] ────
+telomere_target_radius_fraction:    0.92
+rattle_tolerance:                   1.0e-5
 
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
 telomere_pair_epsilon:              0.8

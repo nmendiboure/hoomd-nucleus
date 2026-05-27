@@ -80,8 +80,8 @@ If you want a one-paragraph mental picture: chromatin is a chain of beads
 that cannot overlap (WCA), connected by springs (harmonic backbone), with
 a mild bending stiffness (harmonic angle), confined inside a sphere (the
 nucleus). Some beads are special — centromeres are tied to the SPB, the
-rDNA is locked inside an ellipsoid (the nucleolus), telomeres are gently
-pulled to the periphery and cluster mildly. We run this at thermal
+rDNA is locked inside an ellipsoid (the nucleolus), telomeres are constrained
+to the inner nuclear membrane and cluster mildly. We run this at thermal
 equilibrium and read out which bead pairs are in contact often. That
 contact frequency *is* the synthetic Hi-C map.
 
@@ -147,11 +147,11 @@ spreading uniformly.
 > Guidi et al., *Genome Biol.* 16, 206 (2015)
 > — telomere hyperclusters in long-lived quiescent cells.
 
-**Implementation.** Telomeres feel the spherical wall *with the
-attractive branch of LJ exposed*: the wall has a shallow well centred at
-a chosen radial fraction (default 0.88 R). On top of that, the (telo,
-telo) pair gets its own attractive LJ override that drives mild
-clustering. Telomeres are not pinned to fixed positions.
+**Implementation.** Telomeres are integrated on a spherical RATTLE manifold
+at a chosen radial fraction (default 0.95 R), so they diffuse in 2D on the
+inner nuclear membrane rather than wandering radially. On top of that, the
+`(telo, telo)` pair gets its own attractive LJ override that drives mild
+clustering. Telomeres are not pinned to fixed angular positions.
 
 ### 2.4 Static cohesin/SMC loops (optional)
 
@@ -305,23 +305,15 @@ particle frame of the same shape. This is required for Hi-C aggregation
 
 The nucleus is a hard sphere of radius `nucleus_radius`. Confinement is
 enforced by an inward-facing spherical wall force
-(`hoomd.md.external.wall.ForceShiftedLJ`).
+(`hoomd_ellipsoid.SphericalWallLJ`, equivalent to HOOMD's force-shifted LJ wall).
 
-The wall is per-particle-type, which lets the same construct enforce two
-different physics simultaneously:
-
-- **For chromatin (`dna`, `cen`, `rdna`)**: WCA. $r_\mathrm{cut}$ at the
-  LJ minimum. The wall is purely repulsive — beads cannot leave the
-  envelope, but they feel no force as long as they are more than ~1 σ
-  away from the wall.
-- **For telomeres**: the *attractive* branch is exposed. The minimum of
-  the LJ potential is positioned at radial distance
-  $r_\mathrm{target} = $ `telomere_target_radius_fraction · R`. This
-  pulls telomeres toward the periphery without pinning them; the
-  $r^{-12}$ branch keeps them from crashing into the membrane regardless
-  of the well depth.
-- **For the SPB**: $\varepsilon = 0$, $r_\mathrm{cut}=0$. The SPB feels
-  no wall force at all (it is held in place by its $10^4 m$ mass).
+The wall is WCA-like for non-telomeric chromatin (`dna`, `cen`, `rdna`):
+$r_\mathrm{cut}$ is at the LJ minimum. It is purely repulsive — beads cannot
+leave the envelope, but they feel no force as long as they are more than
+~1 σ away from the wall. The SPB has $\varepsilon = 0$, $r_\mathrm{cut}=0$;
+it is held in place by its $10^4 m$ mass. Telomeres also have no wall force:
+their radial anchoring is enforced by RATTLE on a sphere of radius
+`telomere_target_radius_fraction · R` (`0.95 R` by default).
 
 ### 5.2 The spindle pole body (SPB)
 
@@ -515,22 +507,14 @@ models Sir3-mediated clustering. Empirical guidance:
 - $\varepsilon_\mathrm{tt} = 0$ disables the override (telomeres remain
   WCA-only).
 
-### 7.7 Wall
+### 7.7 Wall and telomere manifold
 
-Already described in §5.1. A `hoomd.md.external.wall.ForceShiftedLJ` on
-the sphere of radius `nucleus_radius`, with per-type parameters:
-
-- Default (`dna`, `cen`, `rdna`): WCA, repulsive.
-- `telo`: attractive well centred at `telomere_target_radius_fraction · R`,
-  depth `telomere_tether_epsilon`. The σ of this special LJ is computed
-  so the minimum of the potential sits exactly at the target radius
-  ($\sigma_\mathrm{telo} = (1 - f) R / 2^{1/6}$).
-  Useful guidance for the well depth:
-  - $\approx 0.05\,k_B T$: loose, frequent inward excursions.
-  - $\approx 0.1\,k_B T$ (**default**): G2/M-like, ~70–90 % zone-I
-    residence (consistent with Hediger 2002, Bupp 2007).
-  - $\approx 1.0\,k_B T$: near-permanent peripheral attachment.
-- `spb`: $\varepsilon = 0$ (the SPB doesn't see the wall).
+Already described in §5.1. The spherical wall at `nucleus_radius` is purely
+repulsive for `dna`, `cen`, and `rdna`, and disabled for `telo` and `spb`.
+Telomeres are kept on the inner membrane by a `hoomd.md.manifold.Sphere` of radius
+`telomere_target_radius_fraction · R`: `rattle.NVE` during FIRE and
+`rattle.Langevin` during production. `rattle_tolerance` controls the
+constraint solver tolerance.
 
 ### 7.8 Nucleolar ellipsoid plugin
 
@@ -554,7 +538,8 @@ loop, with stiffness ramped on during FIRE. See §9.
 | CEN–SPB tether            | `md.bond.Harmonic`                   | bond type `cen_spb` |
 | SMC loop bond             | `md.bond.Harmonic`                   | bond type `smc` |
 | Backbone angle            | `md.angle.Harmonic`                  | every backbone triplet |
-| Wall (per-type LJ)        | `md.external.wall.ForceShiftedLJ`    | every type except `spb` |
+| Wall (WCA)                | `hoomd_ellipsoid.SphericalWallLJ`    | `dna`/`cen`/`rdna`, repulsive only |
+| Telomere manifold         | `md.methods.rattle.*` + `md.manifold.Sphere` | `telo` |
 | Nucleolar field (plugin)  | `hoomd_ellipsoid.EllipsoidConfinement` | `rdna` (anchor), `dna`/`cen`/`telo` (exclusion) |
 
 ---
@@ -725,6 +710,8 @@ user-level `seed`.
    - **Full phase**: full $\varepsilon$, full attractive overrides,
      loops at target stiffness. Settles the rDNA droplet and the
      looped state.
+   - Telomeres are integrated with `rattle.NVE` on their spherical manifold
+     during both FIRE stages.
    - Each stage runs up to `n_fire_*_blocks` × `n_fire_steps`
      iterations or until `fire_tol` is met. Per-particle motion is
      capped by `fire_max_displacement` so initial high-force overlaps
@@ -735,7 +722,7 @@ user-level `seed`.
    - Build the full force field.
    - Thermalise momenta at $k_B T = 1$.
    - Run `n_run_steps` of NVT Langevin at `dt_langevin` with friction
-     `langevin_gamma`.
+     `langevin_gamma`; telomeres use `rattle.Langevin` on the same manifold.
    - Dump positions every `run_dump_period` steps to
      `trajectory_NNN.gsd`.
 
@@ -1139,12 +1126,12 @@ full set.
 | `k_angle`      | 3.0     | backbone angular stiffness |
 | `r0_angle`     | 180°    | rest angle (straight) |
 
-### Telomere wall and clustering
+### Telomere manifold and clustering
 
 | Parameter                          | Default | Effect |
 |------------------------------------|---------|--------|
-| `telomere_target_radius_fraction`  | 0.82    | well minimum at fraction × R |
-| `telomere_tether_epsilon`          | 0.1     | wall well depth ($k_B T$) |
+| `telomere_target_radius_fraction`  | 0.95    | RATTLE sphere radius as fraction × R |
+| `rattle_tolerance`                 | 1.0e-5  | RATTLE constraint tolerance |
 | `telomere_pair_epsilon`            | 0.5     | telo–telo attractive well depth ($k_B T$) |
 | `telomere_pair_r_cut`              | 2.5     | telo–telo LJ cut-off (σ) |
 
