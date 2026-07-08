@@ -6,14 +6,14 @@ GSD support, gratuit) into a single high-level API plus the `nucleus render`
 CLI. The goal is "you point it at a trajectory_*.gsd and it produces a
 publication-quality PNG (or PNG sequence) out of the box".
 
-Default colour scheme is built around the biological reading of the model:
+Default colour scheme follows the canonical schematic legend, with a thin
+black outline on every bead so the white backbone reads:
 
-    dna   pale slate                  the bulk chromatin, neutral so the
-                                      other types stand out against it
-    cen   gold                        the centromere cluster near the SPB
-    telo  crimson                     the peripheral telomere foci
-    rdna  burnt orange                the nucleolar rDNA condensate
-    spb   near-black, larger          the spindle-pole-body anchor
+    dna   white                       the bulk chromatin backbone
+    cen   pink                        the centromere cluster near the SPB
+    telo  blue                        the peripheral telomere foci
+    rdna  pale yellow                 the nucleolar rDNA condensate
+    spb   green, larger               the spindle-pole-body anchor
 
 The nucleus envelope can optionally be drawn as a faint transparent sphere
 to give the viewer a sense of confinement; the nucleolar ellipsoid mesh
@@ -60,13 +60,23 @@ import nucleus.genome as gn
 # neutral grey background so the nucleolus / telomere / centromere clusters
 # all read at a glance.
 
+# Colour code fixed to match the canonical schematic legend:
+#   Backbone DNA -> white   Centromere -> pink   Telomere -> blue
+#   rDNA/Nucleolus -> pale yellow   SPB -> green
+# The white backbone is only legible thanks to the black bead outline
+# (_OUTLINE_WIDTH), exactly as in the 2D schematic.
 _TYPE_COLOR_SRGB: dict[str, tuple[float, float, float]] = {
-    "dna":  (0.78, 0.82, 0.88),   # pale slate
-    "cen":  (0.93, 0.74, 0.20),   # gold
-    "telo": (0.83, 0.22, 0.30),   # crimson
-    "rdna": (0.93, 0.50, 0.18),   # burnt orange
-    "spb":  (0.12, 0.12, 0.14),   # near-black
+    "dna":  (1.00, 1.00, 1.00),   # white  (backbone DNA)
+    "cen":  (0.82, 0.55, 0.63),   # pink   (centromere), slightly deeper rose
+    "telo": (0.18, 0.43, 0.71),   # blue   (telomere)
+    "rdna": (0.97, 0.95, 0.74),   # pale yellow (rDNA / nucleolus)
+    "spb":  (0.24, 0.72, 0.26),   # green  (SPB)
 }
+
+# Thin black silhouette outline on every bead, in sigma units. This is what
+# makes the white backbone read against the near-white background, and gives
+# the whole render the crisp "inked" look of the schematic.
+_OUTLINE_WIDTH: float = 0.05
 
 # Per-type bead radii in sigma units. The polymer beads sit at sigma=1, so a
 # radius of 0.5 means spheres are tangent at the equilibrium bond length.
@@ -75,10 +85,14 @@ _TYPE_COLOR_SRGB: dict[str, tuple[float, float, float]] = {
 # they get visually absorbed in the chromatin background even at 4K renders.
 _TYPE_RADIUS: dict[str, float] = {
     "dna":  0.5,
-    "cen":  0.85,    # 16-bead cluster near SPB; needs to pop
+    "cen":  0.65,    # 16-bead cluster near SPB; needs to pop (tune via
+                     # --cen-radius; below ~0.6 it blends into the dna)
     "telo": 0.80,    # 32 peripheral foci
     "rdna": 0.55,    # ~2000 beads, big enough on their own
-    "spb":  2.5,     # single bead; visually anchors the SPB pole
+    "spb":  1.4,     # single bead; visually anchors the SPB pole
+                     # (still ~1.6x the cen cluster so it reads as the pole,
+                     #  but not so big it swamps the chromatin — tune via
+                     #  --spb-radius)
 }
 
 # Background colour. A very slight off-white keeps the white-sphere
@@ -201,7 +215,7 @@ def _make_scene(frame: gsd.hoomd.Frame, cfg: RenderConfig,
     # in particular): the dna chromatin gets spec_trans>0 so the highlight
     # types buried in the bulk (cen, spb) read through.
     for t_name, t_pos, t_colour, t_radius, t_st in _frame_groups(frame, cfg):
-        layer = fresnel.geometry.Sphere(scene, N=t_pos.shape[0], outline_width=0.0)
+        layer = fresnel.geometry.Sphere(scene, N=t_pos.shape[0], outline_width=_OUTLINE_WIDTH)
         layer.position[:] = t_pos
         layer.radius[:] = np.full(t_pos.shape[0], t_radius, dtype=np.float32)
         layer.color[:] = fresnel.color.linear([t_colour] * t_pos.shape[0])
@@ -212,6 +226,10 @@ def _make_scene(frame: gsd.hoomd.Frame, cfg: RenderConfig,
             specular=0.4,
             spec_trans=float(t_st),
             metal=0.0,
+        )
+        # Solid black silhouette, unlit, like the ink outline in the schematic.
+        layer.outline_material = fresnel.material.Material(
+            color=(0.0, 0.0, 0.0), solid=1.0,
         )
 
     # --- Optional: nucleus envelope ---------------------------------------
@@ -239,7 +257,7 @@ def _make_scene(frame: gsd.hoomd.Frame, cfg: RenderConfig,
         if verts is not None and faces is not None:
             tri = verts[faces]                # (n_tri, 3, 3)
             mesh = fresnel.geometry.Mesh(scene, vertices=tri.reshape(-1, 3))
-            mesh.color[:] = fresnel.color.linear([(0.95, 0.78, 0.55)] * tri.size // 3)
+            mesh.color[:] = fresnel.color.linear([(0.95, 0.78, 0.55)] * (tri.size // 3))
             mesh.material = fresnel.material.Material(
                 color=fresnel.color.linear((0.95, 0.78, 0.55)),
                 primitive_color_mix=0.0,
@@ -477,6 +495,13 @@ def render_cli(
     no_pathtrace: bool = False,
     no_envelope: bool = False,
     no_mesh: bool = False,
+    azimuth: float | None = None,
+    elevation: float | None = None,
+    dna_radius: float | None = None,
+    cen_radius: float | None = None,
+    telo_radius: float | None = None,
+    rdna_radius: float | None = None,
+    spb_radius: float | None = None,
     fps: int = 12,
     encode_mp4: bool = False,
 ) -> list[str]:
@@ -490,7 +515,21 @@ def render_cli(
         pathtrace=not bool(no_pathtrace),
         show_nucleus_envelope=not bool(no_envelope),
         show_nucleolus_mesh=not bool(no_mesh),
+        azimuth_deg=(_CAM_AZIMUTH_DEG if azimuth is None else float(azimuth)),
+        elevation_deg=(_CAM_ELEVATION_DEG if elevation is None else float(elevation)),
     )
+    # Per-type radius overrides. Only the ones the caller passed land in
+    # cfg.radii; the rest fall back to the module defaults in _TYPE_RADIUS.
+    _radius_overrides = {
+        "dna": dna_radius,
+        "cen": cen_radius,
+        "telo": telo_radius,
+        "rdna": rdna_radius,
+        "spb": spb_radius,
+    }
+    for _t_name, _r in _radius_overrides.items():
+        if _r is not None:
+            cfg.radii[_t_name] = float(_r)
 
     if animate:
         return render_animation(

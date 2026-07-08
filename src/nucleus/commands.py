@@ -84,6 +84,9 @@ class Render(AbstractCommand):
     Usage:
         render -i INPUT -o OUTPUT [--frame N] [--animate] [--mp4]
                [--width W] [--height H] [--samples S] [--fps FPS]
+               [--azimuth DEG] [--elevation DEG]
+               [--dna-radius R] [--cen-radius R] [--telo-radius R]
+               [--rdna-radius R] [--spb-radius R]
                [--no-pathtrace] [--no-envelope] [--no-mesh]
 
     Arguments:
@@ -100,6 +103,20 @@ class Render(AbstractCommand):
         --height H        Output height in pixels. [default: 1200]
         --samples S       Path-tracing samples per pixel. [default: 16]
         --fps FPS         MP4 frame rate. [default: 12]
+        --azimuth DEG     Camera orbit around the vertical axis, in degrees.
+                          Negative brings the SPB pole (-x) toward the viewer;
+                          positive brings the nucleolus (+x) forward. [default: 25]
+        --elevation DEG   Camera tilt above the equator, in degrees. [default: 15]
+        --dna-radius R    Sphere radius (sigma units) for the bulk chromatin
+                          beads. Omit to use the module default (0.5).
+        --cen-radius R    Sphere radius (sigma units) for the centromere beads.
+                          Omit to use the module default (0.65).
+        --telo-radius R   Sphere radius (sigma units) for the telomere beads.
+                          Omit to use the module default (0.8).
+        --rdna-radius R   Sphere radius (sigma units) for the rDNA/nucleolus
+                          beads. Omit to use the module default (0.55).
+        --spb-radius R    Sphere radius (sigma units) for the SPB bead. Omit to
+                          use the module default (1.4).
         --no-pathtrace    Use the fast preview rasteriser instead of pathtrace.
         --no-envelope     Skip the faint transparent nucleus envelope.
         --no-mesh         Skip the nucleolar ellipsoid mesh (if present).
@@ -119,5 +136,12 @@ class Render(AbstractCommand):
             no_pathtrace=bool(self.args.get("--no-pathtrace")),
             no_envelope=bool(self.args.get("--no-envelope")),
             no_mesh=bool(self.args.get("--no-mesh")),
+            azimuth=(float(self.args["--azimuth"]) if self.args.get("--azimuth") else None),
+            elevation=(float(self.args["--elevation"]) if self.args.get("--elevation") else None),
+            dna_radius=(float(self.args["--dna-radius"]) if self.args.get("--dna-radius") else None),
+            cen_radius=(float(self.args["--cen-radius"]) if self.args.get("--cen-radius") else None),
+            telo_radius=(float(self.args["--telo-radius"]) if self.args.get("--telo-radius") else None),
+            rdna_radius=(float(self.args["--rdna-radius"]) if self.args.get("--rdna-radius") else None),
+            spb_radius=(float(self.args["--spb-radius"]) if self.args.get("--spb-radius") else None),
             encode_mp4=bool(self.args.get("--mp4")),
         )
