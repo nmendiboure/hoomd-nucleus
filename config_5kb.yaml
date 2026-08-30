@@ -57,14 +57,14 @@ init_step_sigma:      0.5
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
 k_backbone:   100.0
 r0_backbone:    1.0
-k_cen_spb:       30
+k_cen_spb:       10
 r0_cen_spb:     1.8      # ~120 nm tether (sigma_nm ~ 67 nm)
-k_angle:        1.5
+k_angle:        1.0
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
 epsilon_nucleolus:             0.5
-r_cut_nucleolus:               2.5
+r_cut_nucleolus:               2.0
 epsilon_chromatin_nucleolus:   1.0
 r_cut_chromatin_nucleolus:     1.122462
 nucleolar_field_k:             20
@@ -75,8 +75,8 @@ telomere_target_radius_fraction:    0.92
 rattle_tolerance:                   1.0e-5
 
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
-telomere_pair_epsilon:              0.8
-telomere_pair_r_cut:                2.5
+telomere_pair_epsilon:              2.0
+telomere_pair_r_cut:                2.0
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
 # Auto-disabled by the validator at bin_size > 4 kb. The values below are
@@ -118,15 +118,15 @@ fire_dump_period:         10_000
 nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
-dt_langevin:             0.01
-n_run_steps:          500_000
-run_dump_period:       10_000
-production_replicates:    1
-production_overwrite:    true
-max_retries:                2
+dt_langevin:              0.01
+n_run_steps:              200_000
+run_dump_period:          500
+production_replicates:    30
+production_overwrite:     true
+max_retries:              2
 
-debug_rep_idx:             null
-debug_attempt:             0
+debug_rep_idx:            null
+debug_attempt:            0
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
 hic_enable:            true
@@ -144,7 +144,7 @@ hic_plot_enable:       true
 hic_plot_dpi:          300
 hic_plot_formats:      [pdf]
 
-hic_rebin:                 [10000, 25000, 50000]
+hic_rebin:                 [10000, 20000, 40000]
 
 hic_export_cooler:         true
 hic_compute_ps:            true
