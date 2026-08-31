@@ -27,12 +27,12 @@ nucleus_radius:        null
 
 phi_jitter_enable:        false
 phi_jitter_distribution:  gaussian
-phi_jitter_min:           0.06
-phi_jitter_max:           0.12
+phi_jitter_min:           0.04
+phi_jitter_max:           0.08
 phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
-rabl_cen_shell:        2.8
+rabl_cen_shell:        3.5
 blender:               true
 notice_level:          2
 device:                cpu
@@ -57,14 +57,14 @@ init_step_sigma:      0.5
 # ─── Backbone / landmarks ──────────────────────────────────── [tunable] ────
 k_backbone:   100.0
 r0_backbone:    1.0
-k_cen_spb:       30
-r0_cen_spb:     1.8      # ~120 nm tether (sigma_nm ~ 67 nm)
-k_angle:        1.5
+k_cen_spb:       10
+r0_cen_spb:     2.0      # ~120 nm tether (sigma_nm ~ 67 nm)
+k_angle:        1.0
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
 epsilon_nucleolus:             0.5
-r_cut_nucleolus:               2.5
+r_cut_nucleolus:               2.0
 epsilon_chromatin_nucleolus:   1.0
 r_cut_chromatin_nucleolus:     1.122462
 nucleolar_field_k:             20
@@ -75,18 +75,18 @@ telomere_target_radius_fraction:    0.92
 rattle_tolerance:                   1.0e-5
 
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
-telomere_pair_epsilon:              0.8
+telomere_pair_epsilon:              3.0
 telomere_pair_r_cut:                2.5
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
-# Auto-disabled by the validator at bin_size > 4 kb. The values below are
+# Auto-disabled by the validator at bin_size > 5 kb. The values below are
 # kept as documentation only; setting loops_enable: true here is silently
 # overridden to false.
 loops_enable:                  false
-loops_mean_spacing_kb:         60.0
+loops_mean_spacing_kb:         50.0
 loops_size_min_kb:             15.0
-loops_size_max_kb:            100.0
-loops_size_mean_kb:            30.0
+loops_size_max_kb:             80.0
+loops_size_mean_kb:            40.0
 loops_exclude_cen_kb:           0.0
 loops_exclude_telo_kb:         20.0
 loops_min_gap_kb:              20.0
@@ -119,9 +119,9 @@ nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
 dt_langevin:             0.01
-n_run_steps:          500_000
-run_dump_period:       10_000
-production_replicates:    1
+n_run_steps:          200_000
+run_dump_period:          200
+production_replicates:     36
 production_overwrite:    true
 max_retries:                2
 
@@ -144,7 +144,7 @@ hic_plot_enable:       true
 hic_plot_dpi:          300
 hic_plot_formats:      [pdf]
 
-hic_rebin:                 [10000, 25000, 50000]
+hic_rebin:                 [10000, 20000, 40000]
 
 hic_export_cooler:         true
 hic_compute_ps:            true
