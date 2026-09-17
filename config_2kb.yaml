@@ -1,28 +1,19 @@
-# hoomd-nucleus — mitotic S. cerevisiae nucleus
-# ─── RESOLUTION: 2 kb / bead (canonical reference) ────────────────────────
-#
-# Predicted geometry at central nucleus_phi=0.09, nucleus_radius_um=1.0:
-#     N_beads           ~ 6 045  (full haploid effective genome)
-#     sigma_nm          ~ 49 nm  (derived from chromatin volume conservation)
-#     nucleus_radius    ~ 20 sigma (~1.0 micron)
-#
-# This is the canonical resolution: cohesin loops well-resolved (median
-# ~10 kb = 5 beads), Hi-C bin matches typical experimental yeast cool files
-# after one rebinning pass. Used as the baseline that other configs scale
-# from.
-#
-# Persistence-length anchor: L_p = 60 nm (Arbona 2017 Bayesian fit) gives
-# k_angle = L_p / sigma_nm ~ 1.2 in reduced units, matching the calibration
-# of the original config.yaml.
-
+# hoomd-nucleus — mitotic S. cerevisiae nucleus, 2 kb / bead
+# v3 of barcode 4955705098: ONLY the loop-size distribution changes.
+# v2 (sizes 15–120 kb, k=10) produced an artificial P(s) maximum at 20 kb
+# (40% of loops in 15–20 kb) and deepened the 5–15 kb deficit (no loop
+# below 15 kb). v3 spreads sizes from 6 to 120 kb with a 14 kb median.
 # ─── Geometry ──────────────────────────────────────────────── [tunable] ────
 seed:                  42
 bin_size:              2000
 
 nucleus_radius_um:     1.0
-nucleus_phi:           0.09
+nucleus_phi:           0.09    # physical range 0.08–0.15 (Tjong 2012, Wong 2012, Arbona 2017)
 nucleus_radius:        null
 
+# Inter-replicate nuclear size / compaction variability. Population Hi-C
+# averages over cells of different sizes; keep it on for the population map,
+# and it is what makes each replicate a distinct "cell".
 phi_jitter_enable:        true
 phi_jitter_distribution:  gaussian
 phi_jitter_min:           0.06
@@ -30,10 +21,10 @@ phi_jitter_max:           0.12
 phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
-rabl_cen_shell:        3.5
+rabl_cen_shell:        10.2    # r0_cen_spb + 2 sigma (build clamps to this)
 blender:               true
 notice_level:          2
-device:                cpu
+device:                cpu     # 'gpu' if the HOOMD build has CUDA/HIP (6k beads x 80 reps)
 
 # ─── Nucleolus ─────────────────────────────────────────────── [tunable] ────
 nucleolus_auto_axes:        true
@@ -56,8 +47,8 @@ init_step_sigma:      0.5
 k_backbone:   100.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
-r0_cen_spb:     2.5      # ~123 nm tether (sigma_nm ~ 49 nm)
-k_angle:        1.2      # L_p ~ 60 nm / sigma_nm ~ 49 nm
+r0_cen_spb:     8.2      # 400 nm / sigma_nm 49 nm (Arbona 2017: L = 400 nm)
+k_angle:        1.4      # 69 nm / sigma_nm 49 nm (Arbona 2017: P = 69 nm)
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -69,23 +60,29 @@ nucleolar_field_k:             20
 nucleolus_exclusion_k:         20
 
 # ─── Telomere manifold confinement ────────────────────────── [tunable] ────
-telomere_target_radius_fraction:    0.92
+telomere_target_radius_fraction:    0.95   # ~50 nm shell (Tjong 2012)
 rattle_tolerance:                   1.0e-5
 
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
-telomere_pair_epsilon:              0.8
+# 0.5 reproduces the 6–8 foci of ~4 telomeres of wild-type G2/M
+# (Gotta 1996, Hozé 2013). 0.0 = no specific interaction (5 kb run).
+telomere_pair_epsilon:              0.5
 telomere_pair_r_cut:                2.5
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
+# Fully resolved at 2 kb (1 bead = 2 kb). Size window centred on the P(s)
+# deficit of the 5 kb run (10–80 kb, minimum near 20 kb), consistent with
+# G2/M cohesin loops (Schalbetter 2017, Costantino 2020).
 loops_enable:                  true
-loops_mean_spacing_kb:         40.0
-loops_size_min_kb:             10.0      # 5 beads ~ Kuhn length at 2 kb
-loops_size_max_kb:             60.0
-loops_size_mean_kb:            16.0
-loops_exclude_cen_kb:           0.0
-loops_exclude_telo_kb:         10.0
-loops_min_gap_kb:              10.0
-loops_bond_k:                   1.0
+loops_mean_spacing_kb:         30.0      # ~350 loops/cell, sampler deficit ~12%
+loops_size_min_kb:              6.0      # 3 beads: restores the 6–15 kb contacts lost in v2
+loops_size_max_kb:            120.0
+loops_size_mean_kb:            35.0      # realised p10/50/90 ~ 7/14/40 kb, smooth, no peak
+loops_exclude_cen_kb:           0.0      # loops may not span CEN anyway (hard-coded)
+loops_exclude_telo_kb:         15.0      # no loop anchors in subtelomeres
+loops_min_gap_kb:               4.0      # min DNA between two loops (no nesting)
+loops_bond_k:                   5.0      # softer anchors: smooths the loop-size peak in P(s)
+                                         # (k = 1 lets anchors drift beyond the contact reach)
 
 # ─── WCA reduced units ─────────────────────────────── [reduced units] ─────
 lj_epsilon:  1.0
@@ -96,7 +93,7 @@ lj_kt:       1.0
 
 # ─── Physical metadata ─────────────────────────────────────── [metadata] ───
 langevin_gamma:   1.0
-seconds_per_tau:  0.0
+seconds_per_tau:  0.0      # no MSD calibration yet
 
 # ─── FIRE calibration ──────────────────────────────────────── [tunable] ────
 fire_core_epsilon_scale:  0.05
@@ -105,7 +102,7 @@ force_fire:               true
 fire_tol:                 1.0e-2
 fire_max_displacement:    0.05
 n_fire_core_blocks:       30
-n_fire_full_blocks:       30
+n_fire_full_blocks:       30       # loops ramp on during the full phase
 n_fire_steps:             1000
 fire_dump_period:         10_000
 
@@ -113,20 +110,24 @@ fire_dump_period:         10_000
 nlist_buffer:          0.8
 
 # ─── Production ────────────────────────────────────────────── [tunable] ────
+# 2.5x more beads than 5 kb. 500k steps = 5000 tau per replicate: enough to
+# equilibrate the loop scale (a 10-bead loop relaxes in a few tau); the
+# arm-scale structure is still inherited from the build, as at 5 kb.
+# Frames spaced 20 tau apart (5 kb run: 5 tau, strongly correlated).
 dt_langevin:             0.01
-n_run_steps:          400_000
-run_dump_period:       10_000
-production_replicates:    100
+n_run_steps:          500_000
+run_dump_period:        5_000     # 250 frames per replicate
+production_replicates:     84     # 20 000 frames total
 production_overwrite:    true
-max_retries:               2
+max_retries:                3
 
 debug_rep_idx:             null
 debug_attempt:             0
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
 hic_enable:            true
-hic_contact_radius:    1.4       # ~69 nm (sigma_nm ~ 49)
-hic_gaussian_sigma:    0.7
+hic_contact_radius:    1.5      # ~60 nm, same physical reach as the 5 kb run
+hic_gaussian_sigma:    0.8      # ~30 nm
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1
@@ -139,7 +140,9 @@ hic_plot_enable:       true
 hic_plot_dpi:          300
 hic_plot_formats:      [pdf]
 
-hic_rebin:                 [5000, 10000, 20000]
+# Native 2 kb + the experimental resolutions. 5000 is required to compare
+# against the 5 kb run and the Schalbetter 2017 / SHERPA maps.
+hic_rebin:                 [5000, 10000, 20000, 40000]
 
 hic_export_cooler:         true
 hic_compute_ps:            true
@@ -148,7 +151,7 @@ hic_plot_oe:               true
 # ─── Hi-C matrix balancing (ICE) ─────────────────────────── [tunable] ────
 hic_balance_enable:        true
 hic_balance_mad_max:       3
-hic_balance_min_nnz:       5
+hic_balance_min_nnz:       5         # sparser rows at 2 kb than at 5 kb
 hic_balance_ignore_diags:  2
 hic_balance_tol:           1.0e-5
 hic_balance_max_iters:     200
