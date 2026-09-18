@@ -8,20 +8,20 @@ seed:                  42
 bin_size:              2000
 
 nucleus_radius_um:     1.0
-nucleus_phi:           0.09    # physical range 0.08–0.15 (Tjong 2012, Wong 2012, Arbona 2017)
+nucleus_phi:           0.05    # B: sigma ~42 nm, C ~48 bp/nm (Arbona), cis -> ~0.69
 nucleus_radius:        null
 
 # Inter-replicate nuclear size / compaction variability. Population Hi-C
 # averages over cells of different sizes; keep it on for the population map,
 # and it is what makes each replicate a distinct "cell".
-phi_jitter_enable:        true
+phi_jitter_enable:        false  # A: single geometry for calibration
 phi_jitter_distribution:  gaussian
 phi_jitter_min:           0.06
 phi_jitter_max:           0.12
 phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
-rabl_cen_shell:        10.2    # r0_cen_spb + 2 sigma (build clamps to this)
+rabl_cen_shell:        11.6    # r0_cen_spb + 2 sigma
 blender:               true
 notice_level:          2
 device:                cpu     # 'gpu' if the HOOMD build has CUDA/HIP (6k beads x 80 reps)
@@ -47,8 +47,8 @@ init_step_sigma:      0.5
 k_backbone:   100.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
-r0_cen_spb:     8.2      # 400 nm / sigma_nm 49 nm (Arbona 2017: L = 400 nm)
-k_angle:        1.4      # 69 nm / sigma_nm 49 nm (Arbona 2017: P = 69 nm)
+r0_cen_spb:     9.6      # 400 nm / sigma_nm 41.7 nm
+k_angle:        1.65     # 69 nm / sigma_nm 41.7 nm
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -66,7 +66,7 @@ rattle_tolerance:                   1.0e-5
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
 # 0.5 reproduces the 6–8 foci of ~4 telomeres of wild-type G2/M
 # (Gotta 1996, Hozé 2013). 0.0 = no specific interaction (5 kb run).
-telomere_pair_epsilon:              0.5
+telomere_pair_epsilon:              0.0    # A: isolate trans (no telo attraction)
 telomere_pair_r_cut:                2.5
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
@@ -115,9 +115,9 @@ nlist_buffer:          0.8
 # arm-scale structure is still inherited from the build, as at 5 kb.
 # Frames spaced 20 tau apart (5 kb run: 5 tau, strongly correlated).
 dt_langevin:             0.01
-n_run_steps:          500_000
-run_dump_period:        5_000     # 250 frames per replicate
-production_replicates:     84     # 20 000 frames total
+n_run_steps:          400_000
+run_dump_period:          500
+production_replicates:     44
 production_overwrite:    true
 max_retries:                3
 
@@ -126,8 +126,8 @@ debug_attempt:             0
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
 hic_enable:            true
-hic_contact_radius:    1.5      # ~60 nm, same physical reach as the 5 kb run
-hic_gaussian_sigma:    0.8      # ~30 nm
+hic_contact_radius:    1.45     # 60 nm / 41.7 nm
+hic_gaussian_sigma:    0.7      # ~30 nm
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1
