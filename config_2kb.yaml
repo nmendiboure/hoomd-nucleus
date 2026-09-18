@@ -66,7 +66,7 @@ rattle_tolerance:                   1.0e-5
 # ─── Telomere-telomere clustering ─────────────────────────── [tunable] ────
 # 0.5 reproduces the 6–8 foci of ~4 telomeres of wild-type G2/M
 # (Gotta 1996, Hozé 2013). 0.0 = no specific interaction (5 kb run).
-telomere_pair_epsilon:              0.0    # A: isolate trans (no telo attraction)
+telomere_pair_epsilon:              3.0    # D: needed for telomere foci (eps 0 and 0.5 give pairs only; eps 3 gives ~6 foci, still small)
 telomere_pair_r_cut:                2.5
 
 # ─── Static smc loops ──────────────────────────────────── [tunable] ────
@@ -76,8 +76,8 @@ telomere_pair_r_cut:                2.5
 loops_enable:                  true
 loops_mean_spacing_kb:         30.0      # ~350 loops/cell, sampler deficit ~12%
 loops_size_min_kb:              6.0      # 3 beads: restores the 6–15 kb contacts lost in v2
-loops_size_max_kb:            120.0
-loops_size_mean_kb:            35.0      # realised p10/50/90 ~ 7/14/40 kb, smooth, no peak
+loops_size_max_kb:             60.0      # C: was 120; removes the 100-300 kb excess
+loops_size_mean_kb:            20.0      # C: was 35; feeds the 5-40 kb deficit (Schalbetter 2017 median ~10 kb)
 loops_exclude_cen_kb:           0.0      # loops may not span CEN anyway (hard-coded)
 loops_exclude_telo_kb:         15.0      # no loop anchors in subtelomeres
 loops_min_gap_kb:               4.0      # min DNA between two loops (no nesting)
@@ -116,7 +116,7 @@ nlist_buffer:          0.8
 # Frames spaced 20 tau apart (5 kb run: 5 tau, strongly correlated).
 dt_langevin:             0.01
 n_run_steps:          400_000
-run_dump_period:          500
+run_dump_period:        4_000
 production_replicates:     44
 production_overwrite:    true
 max_retries:                3
