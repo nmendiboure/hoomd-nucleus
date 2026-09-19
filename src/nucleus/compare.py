@@ -121,9 +121,15 @@ def _safe_pearson(a: np.ndarray, b: np.ndarray) -> float:
     return float((x * y).sum() / denom)
 
 
-def _per_diagonal_pearson(M_sim, M_exp, l_poly):
+# Diagonals with fewer valid pairs than this are not plotted: beyond ~1 Mb
+# only chromosome IV contributes and the curves become noise.
+MIN_PAIRS_PER_DIAGONAL = 100
+
+
+def _per_diagonal_pearson(M_sim, M_exp, l_poly, min_pairs: int = MIN_PAIRS_PER_DIAGONAL):
     """Pearson correlation per genomic separation s, computed on cis blocks
-    in log10 space. Returns (s_in_bins, r)."""
+    in log10 space. Returns (s_in_bins, r); r is NaN where fewer than
+    `min_pairs` bin pairs are finite and positive in both maps."""
     n_blocks = len(l_poly)
     max_n = int(max(l_poly)) if n_blocks else 0
     diag_sim = [[] for _ in range(max_n)]
@@ -146,6 +152,9 @@ def _per_diagonal_pearson(M_sim, M_exp, l_poly):
             continue
         a = np.concatenate(diag_sim[s])
         b = np.concatenate(diag_exp[s])
+        valid = np.isfinite(a) & np.isfinite(b) & (a > 0) & (b > 0)
+        if int(valid.sum()) < int(min_pairs):
+            continue
         r[s] = _safe_pearson(a, b)
     return np.arange(max_n), r
 
@@ -237,8 +246,9 @@ def compare_balanced_maps(
     # ----- P(s) on cis blocks ------------------------------------------------
     # Same routine as the simulation pipeline, fed with the balanced matrix
     # restricted to cis (block-diagonal). _compute_ps already excludes NaNs.
-    s_bp_sim, P_sim, _ = _compute_ps(M_sim, l_poly, int(resolution))
-    s_bp_exp, P_exp, _ = _compute_ps(M_exp, l_poly, int(resolution))
+    s_bp_sim, P_sim, pairs_sim = _compute_ps(M_sim, l_poly, int(resolution))
+    s_bp_exp, P_exp, pairs_exp = _compute_ps(M_exp, l_poly, int(resolution))
+    enough_pairs = (np.minimum(pairs_sim, pairs_exp) >= MIN_PAIRS_PER_DIAGONAL)
 
     # ----- Plot ---------------------------------------------------------------
     apply_style()
@@ -314,8 +324,8 @@ def compare_balanced_maps(
     # P(s) overlay
     ax_ps = axes[1, 1]
     s_kb_ps = s_bp_sim / 1000.0
-    mask_sim = (s_kb_ps > 0) & np.isfinite(P_sim) & (P_sim > 0)
-    mask_exp = (s_kb_ps > 0) & np.isfinite(P_exp) & (P_exp > 0)
+    mask_sim = (s_kb_ps > 0) & np.isfinite(P_sim) & (P_sim > 0) & enough_pairs
+    mask_exp = (s_kb_ps > 0) & np.isfinite(P_exp) & (P_exp > 0) & enough_pairs
     ax_ps.loglog(s_kb_ps[mask_sim], P_sim[mask_sim],
                  lw=1.6, color="#b35c00", label="simulated")
     ax_ps.loglog(s_kb_ps[mask_exp], P_exp[mask_exp],
@@ -325,16 +335,24 @@ def compare_balanced_maps(
     ax_ps.set_title("P(s) overlay")
     ax_ps.grid(True, which="both", alpha=0.3)
     ax_ps.legend(frameon=False)
-    r_ps = _safe_pearson(P_sim, P_exp)
+    r_ps = _safe_pearson(P_sim[enough_pairs], P_exp[enough_pairs])
 
     # P(s) ratio sim/exp
     ax_pr = axes[1, 2]
     with np.errstate(invalid="ignore", divide="ignore"):
         ratio_ps = P_sim / P_exp
-    mask_ratio = (s_kb_ps > 0) & np.isfinite(ratio_ps) & (ratio_ps > 0)
+    mask_ratio = (s_kb_ps > 0) & np.isfinite(ratio_ps) & (ratio_ps > 0) & enough_pairs
     ax_pr.semilogx(s_kb_ps[mask_ratio], ratio_ps[mask_ratio],
                    lw=1.4, color="#444444")
     ax_pr.axhline(1.0, color="black", lw=0.6, alpha=0.5, ls="--")
+    # Symmetric log2 view: a factor-2 deficit and a factor-2 excess sit at
+    # the same distance from 1, and a single outlier no longer sets the axis.
+    ax_pr.set_yscale("log", base=2)
+    if mask_ratio.any():
+        lo = float(np.nanpercentile(ratio_ps[mask_ratio], 1))
+        hi = float(np.nanpercentile(ratio_ps[mask_ratio], 99))
+        span = max(2.0, 1.0 / max(lo, 1e-3), hi)
+        ax_pr.set_ylim(1.0 / span / 1.1, span * 1.1)
     ax_pr.set_xlabel("Genomic separation s (kb)")
     ax_pr.set_ylabel("P(s)_sim / P(s)_exp")
     ax_pr.set_title("P(s) ratio")
