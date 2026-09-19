@@ -866,6 +866,8 @@ def _compute_oe(matrix: np.ndarray, l_poly: np.ndarray) -> np.ndarray:
       - Inter-chromosomal blocks: each (chr_a, chr_b) block is divided by
         the mean of its non-zero entries.
       - Bins where expected==0 (entirely masked or empty) become NaN.
+      - NaN entries (ICE bad bins in a balanced input) are excluded from
+        every expected and stay NaN in the output.
 
     The returned matrix is a *ratio*. Plotting code is responsible for
     taking log2 if desired.
@@ -885,7 +887,10 @@ def _compute_oe(matrix: np.ndarray, l_poly: np.ndarray) -> np.ndarray:
         out_block = out[offset:offset + n, offset:offset + n]
         for s in range(n):
             diag_vals = np.diagonal(block, offset=s)
-            nz = diag_vals != 0.0
+            # Balanced input carries NaN for ICE bad bins; they must not
+            # enter the expected, or every diagonal/block touching a bad
+            # bin becomes NaN and the O/E map renders empty.
+            nz = np.isfinite(diag_vals) & (diag_vals != 0.0)
             if not nz.any():
                 continue
             expected = float(diag_vals[nz].mean())
@@ -906,7 +911,7 @@ def _compute_oe(matrix: np.ndarray, l_poly: np.ndarray) -> np.ndarray:
             i0, i1 = int(starts[a]), int(starts[a + 1])
             j0, j1 = int(starts[b]), int(starts[b + 1])
             block = M[i0:i1, j0:j1]
-            nz = block != 0.0
+            nz = np.isfinite(block) & (block != 0.0)
             if not nz.any():
                 continue
             expected = float(block[nz].mean())
