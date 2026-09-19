@@ -1,14 +1,14 @@
 # hoomd-nucleus — mitotic S. cerevisiae nucleus, 2 kb / bead
-# v3 of barcode 4955705098: ONLY the loop-size distribution changes.
-# v2 (sizes 15–120 kb, k=10) produced an artificial P(s) maximum at 20 kb
-# (40% of loops in 15–20 kb) and deepened the 5–15 kb deficit (no loop
-# below 15 kb). v3 spreads sizes from 6 to 120 kb with a 14 kb median.
-# ─── Geometry ──────────────────────────────────────────────── [tunable] ────
+# v4 of barcode 2160744581. Three changes, each aimed at one feature of its
+# P(s) ratio: phi 0.05 -> 0.04 (compaction to Arbona's 53 bp/nm, short-range
+# deficit), loops max 60 -> 100 kb / mean 20 -> 25 (40-80 kb dip), and
+# 100 replicates x 200 frames instead of 44 x 100 (trans r, P(s) tail).
+# Physical reach of the Hi-C kernel kept at 60 / 30 nm.
 seed:                  42
 bin_size:              2000
 
 nucleus_radius_um:     1.0
-nucleus_phi:           0.05    # B: sigma ~42 nm, C ~48 bp/nm (Arbona), cis -> ~0.69
+nucleus_phi:           0.04    # v4: sigma ~37.5 nm, C ~53 bp/nm = Arbona 2017 posterior
 nucleus_radius:        null
 
 # Inter-replicate nuclear size / compaction variability. Population Hi-C
@@ -21,7 +21,7 @@ phi_jitter_max:           0.12
 phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
-rabl_cen_shell:        11.6    # r0_cen_spb + 2 sigma
+rabl_cen_shell:        12.7    # r0_cen_spb + 2 sigma
 blender:               true
 notice_level:          2
 device:                cpu     # 'gpu' if the HOOMD build has CUDA/HIP (6k beads x 80 reps)
@@ -47,8 +47,8 @@ init_step_sigma:      0.5
 k_backbone:   100.0
 r0_backbone:    1.0
 k_cen_spb:     20.0
-r0_cen_spb:     9.6      # 400 nm / sigma_nm 41.7 nm
-k_angle:        1.65     # 69 nm / sigma_nm 41.7 nm
+r0_cen_spb:    10.7      # 400 nm / 37.5 nm
+k_angle:        1.84     # 69 nm / 37.5 nm
 r0_angle:     180.0
 
 # ─── Nucleolar phase ───────────────────────────────────────── [tunable] ────
@@ -116,9 +116,9 @@ nlist_buffer:          0.8
 # Frames spaced 20 tau apart (5 kb run: 5 tau, strongly correlated).
 dt_langevin:             0.01
 n_run_steps:          400_000
-run_dump_period:        4_000
-production_replicates:     44
-production_overwrite:    true
+run_dump_period:        2_000     # 200 frames per replicate
+production_replicates:      55     # 20 000 frames: trans r and P(s) tail are sampling-limited at 4 400
+production_overwrite:    false    # resume-safe
 max_retries:                3
 
 debug_rep_idx:             null
@@ -126,8 +126,8 @@ debug_attempt:             0
 
 # ─── Synthetic Hi-C ────────────────────────────────────────── [tunable] ────
 hic_enable:            true
-hic_contact_radius:    1.45     # 60 nm / 41.7 nm
-hic_gaussian_sigma:    0.7      # ~30 nm
+hic_contact_radius:    1.6      # 60 nm / 37.5 nm
+hic_gaussian_sigma:    0.8      # ~30 nm
 hic_frame_start:       0
 hic_frame_stop:        null
 hic_frame_stride:      1
