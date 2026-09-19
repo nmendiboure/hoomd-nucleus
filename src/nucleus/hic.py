@@ -43,6 +43,8 @@ from typing import Iterable
 
 import gsd.hoomd
 import matplotlib.pyplot as plt
+
+from nucleus._style import apply_style, MAP_FIGSIZE, PS_FIGSIZE
 import numpy as np
 
 import nucleus.genome as gn
@@ -829,7 +831,8 @@ def _plot_ps(
     formats: Iterable[str] = ("png", "pdf"),
     dpi: int = 300,
 ) -> list[str]:
-    fig, ax = plt.subplots(figsize=(6.0, 5.0), constrained_layout=True)
+    apply_style()
+    fig, ax = plt.subplots(figsize=PS_FIGSIZE, constrained_layout=True)
     s_kb = np.asarray(s_bp, dtype=np.float64) / 1000.0
     mask = (s_kb > 0) & np.isfinite(P) & (P > 0)
     if mask.any():
@@ -991,11 +994,13 @@ def plot_hic_map(
     cmap = plt.get_cmap("YlOrBr").copy()
     cmap.set_bad("white")
 
-    fig, ax = plt.subplots(figsize=(9.5, 8.5), constrained_layout=True)
+    apply_style()
+    fig, ax = plt.subplots(figsize=MAP_FIGSIZE, constrained_layout=True)
     im = ax.imshow(
         A,
         origin="upper",
         interpolation="nearest",
+        rasterized=True,
         vmin=vmin,
         vmax=vmax,
         cmap=cmap,
@@ -1018,7 +1023,7 @@ def plot_hic_map(
     )
     if title_suffix:
         title = f"{title}\n{title_suffix}"
-    ax.set_title(title, pad=10)
+    ax.set_title(title, pad=6)
 
     cbar = fig.colorbar(im, ax=ax, shrink=0.92)
     cbar.set_label(color_label)
@@ -1070,11 +1075,13 @@ def plot_hic_oe_map(
     cmap = plt.get_cmap("RdBu_r").copy()
     cmap.set_bad("white")
 
-    fig, ax = plt.subplots(figsize=(9.5, 8.5), constrained_layout=True)
+    apply_style()
+    fig, ax = plt.subplots(figsize=MAP_FIGSIZE, constrained_layout=True)
     im = ax.imshow(
         A,
         origin="upper",
         interpolation="nearest",
+        rasterized=True,
         vmin=vmin,
         vmax=vmax,
         cmap=cmap,
@@ -1094,7 +1101,7 @@ def plot_hic_oe_map(
     ax.set_title(
         f"Synthetic Hi-C O/E (log2) | {n_trajectories} trajectories | "
         f"{n_frames} frames | {bin_size} bp/bead",
-        pad=10,
+        pad=6,
     )
 
     cbar = fig.colorbar(im, ax=ax, shrink=0.92)

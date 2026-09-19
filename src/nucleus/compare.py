@@ -20,6 +20,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm, TwoSlopeNorm
 
+from nucleus._style import apply_style, COMPARE_FIGSIZE
+
 from nucleus.hic import _compute_ps
 
 
@@ -239,7 +241,8 @@ def compare_balanced_maps(
     s_bp_exp, P_exp, _ = _compute_ps(M_exp, l_poly, int(resolution))
 
     # ----- Plot ---------------------------------------------------------------
-    fig, axes = plt.subplots(2, 3, figsize=(18, 11), constrained_layout=True)
+    apply_style()
+    fig, axes = plt.subplots(2, 3, figsize=COMPARE_FIGSIZE, constrained_layout=True)
 
     eps = np.nanmin([np.nanmin(M_sim[M_sim > 0]) if np.any(M_sim > 0) else 1e-8,
                      np.nanmin(M_exp[M_exp > 0]) if np.any(M_exp > 0) else 1e-8])
@@ -252,6 +255,7 @@ def compare_balanced_maps(
                 norm=LogNorm(vmin=max(eps, 1e-6), vmax=np.nanmax(M)),
                 interpolation="nearest",
                 origin="upper",
+                rasterized=True,
             )
         ax.set_title(title)
         _draw_borders(ax, borders)
@@ -283,6 +287,7 @@ def compare_balanced_maps(
         norm=TwoSlopeNorm(vmin=-v, vcenter=0.0, vmax=v),
         interpolation="nearest",
         origin="upper",
+        rasterized=True,
     )
     axes[0, 2].set_title("log2(sim / exp)")
     _draw_borders(axes[0, 2], borders)
@@ -339,7 +344,7 @@ def compare_balanced_maps(
         f"Hi-C comparison @ {resolution // 1000} kb  |  "
         f"genome r={r_all:.3f}  cis r={r_cis:.3f}  trans r={r_trans:.3f}  "
         f"P(s) r={r_ps:.3f}",
-        fontsize=11,
+        fontsize=10,
     )
 
     out_paths = []
