@@ -46,7 +46,7 @@ class Protocol:
         self.rabl_cen_shell = 5.0
         self.blender = False
         self.notice_level = 2
-        self.device = "auto"
+        self.device = "cpu"
 
         # Nucleolus geometry
         self.nucleolus_auto_axes = True

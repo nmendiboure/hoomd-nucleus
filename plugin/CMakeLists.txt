@@ -10,7 +10,7 @@ find_package(HOOMD 7.0 CONFIG REQUIRED)
 
 
 # ----------------------------------------------------------------------------
-# Sources. The .cu file is only compiled when GPU support is available.
+# Sources (CPU only).
 # ----------------------------------------------------------------------------
 set(_sources
     module.cc

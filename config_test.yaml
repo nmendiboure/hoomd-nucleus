@@ -1,0 +1,55 @@
+# Quick test: 4 small nuclei at 5 kb per bead, a few minutes on a laptop.
+# It checks that everything works; it is too short for a meaningful map.
+# Parameters not listed here keep the defaults of src/nucleus/protocol.py.
+
+seed:                   1
+bin_size:               5000      # bp per bead
+
+# --- Nucleus ---
+nucleus_radius_um:      1.0       # radius (µm)
+nucleus_phi:            0.04      # chromatin density
+rabl_cen_shell:         9.6
+k_cen_spb:              20.0      # centromere-SPB spring
+r0_cen_spb:             7.6
+blender:                true      # also write the nucleus and nucleolus surfaces (.obj)
+device:                 cpu
+
+# --- Nucleolus: repulsive ellipsoid only, no free rDNA beads ---
+nucleolus_target_fraction:  0.30  # share of the nucleus volume
+nucleolus_axis_ratio:       [1.15, 1.0, 0.9]
+nucleolar_copies_count:     0
+nucleolus_exclusion_k:      150
+nucleolar_field_k:          20
+
+# --- Chromatin ---
+k_backbone:             100.0
+k_angle:                1.31      # stiffness
+epsilon_nucleolus:      0.5
+r_cut_nucleolus:        2.0
+epsilon_chromatin_nucleolus:  1.0
+r_cut_chromatin_nucleolus:    1.122462
+telomere_pair_epsilon:  0.0
+loops_enable:           false     # loops need 4 kb per bead or finer
+
+# --- Relaxation, then simulation ---
+n_fire_core_blocks:     25
+n_fire_full_blocks:     25
+fire_dump_period:       10_000
+nlist_buffer:           0.8
+dt_langevin:            0.01
+n_run_steps:            50_000
+run_dump_period:        500
+production_replicates:  4         # number of nuclei
+production_overwrite:   false
+
+# --- Hi-C map ---
+hic_contact_radius:     1.15
+hic_gaussian_sigma:     0.6
+hic_rebin:              [10000, 20000, 40000]
+hic_export_cooler:      true
+hic_compute_ps:         true
+hic_plot_oe:            true
+hic_plot_formats:       [png]
+hic_balance_enable:     true
+hic_balance_mad_max:    3
+hic_balance_min_nnz:    3

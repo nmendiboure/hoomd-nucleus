@@ -362,6 +362,7 @@ def _sample_replicate_phi(ptc, phi_seed: int) -> float | None:
 def _remove_old_replicate_outputs(outdir: str):
     patterns = [
         "trajectory_*.gsd",
+        "trajectory_*.gsd.part",
         "trajectory_*_loops.json",
         "lattice_init_*.gsd",
         "calibration_*.gsd",
@@ -659,13 +660,19 @@ def _run_production_for_replicate(
     )
 
     cm.step_progress_updater(sim, total=int(ptc.n_run_steps), desc=f"Production {label}")
-    sim.operations.writers.append(hoomd.write.GSD(
-        filename=traj_path,
+    # Write under a temporary name: an interrupted run must not leave a
+    # truncated trajectory that a later run would take for a finished one.
+    part_path = traj_path + ".part"
+    if os.path.exists(part_path):
+        os.remove(part_path)
+    writer = hoomd.write.GSD(
+        filename=part_path,
         trigger=hoomd.trigger.Periodic(int(ptc.run_dump_period)),
         dynamic=["property"],
         filter=group_all,
         mode="xb",
-    ))
+    )
+    sim.operations.writers.append(writer)
 
     loop_msg = f" | loops={len(loops)}" if loops else ""
     info(
@@ -676,6 +683,8 @@ def _run_production_for_replicate(
 
     t0 = time.time()
     sim.run(int(ptc.n_run_steps))
+    writer.flush()
+    os.replace(part_path, traj_path)
     elapsed = time.time() - t0
 
     info("prod", f"{label} done in {_fmt_seconds(elapsed)} -> {os.path.basename(traj_path)}")
@@ -816,12 +825,7 @@ def _write_nucleolus_mesh_if_needed(ptc, outdir: str):
         f"center=({center[0]:.2f},{center[1]:.2f},{center[2]:.2f}) | "
         f"axes=({axes[0]:.2f},{axes[1]:.2f},{axes[2]:.2f})",
     )
-    md.make_blender_ellipsoid(
-        center=center,
-        axes=axes,
-        path=obj_path,
-        name="nucleolus",
-    )
+    md.write_ellipsoid_mesh(center, axes, obj_path)
 
 def _run_one_replicate(device, ptc_base, outdir: str, rep_idx: int, attempt: int = 0) -> dict:
     """Run build, loop placement, FIRE and production for one independent cell.
@@ -962,18 +966,28 @@ def _run_debug_single(device, ptc, out: str, rep_idx: int, attempt: int) -> list
     return [payload]
 
 
-def _run_sequential(device, ptc, out: str, n_reps: int) -> list[dict]:
-    """Sequential driver (SIZE=1). Exceptions propagate with full traceback —
-    no retry, no error_log writing. Use MPI mode (SIZE>1) for resilient runs
-    with retry and error_log capture.
+def _run_sequential(device, ptc, out: str, n_reps: int, max_retries: int) -> list[dict]:
+    """Sequential driver (SIZE=1).
+
+    A crashed replicate is logged and retried with fresh seeds, as under MPI.
+    After `max_retries` retries the exception propagates.
     """
     manifest = []
     for rep_idx in range(n_reps):
-        payload = _run_one_replicate(
-            device=device, ptc_base=ptc, outdir=out,
-            rep_idx=rep_idx, attempt=0,
-        )
-        manifest.append(payload)
+        for attempt in range(max_retries + 1):
+            try:
+                manifest.append(_run_one_replicate(
+                    device=device, ptc_base=ptc, outdir=out,
+                    rep_idx=rep_idx, attempt=attempt,
+                ))
+                break
+            except RuntimeError as exc:
+                seeds = _replicate_seeds(int(ptc.seed), rep_idx, attempt=attempt)
+                _write_error_entry(
+                    out, _build_failure_payload(rep_idx, attempt, n_reps, seeds, exc))
+                if attempt >= max_retries:
+                    raise
+                warn("rep", f"{_rep_label(rep_idx, n_reps)} crashed -> retry {attempt + 1}/{max_retries}")
     return manifest
 
 
@@ -1133,9 +1147,9 @@ def run(config_path: str, outdir: str = None):
             ptc.nucleolar_copies_count = int(n_copies_central)
             info("run", f"phi_jitter: locked nucleolar_copies_count={n_copies_central} "
                         f"(computed at central phi={float(ptc.nucleus_phi):.3f})")
-        # Disable blender automatically: each rep would need a different sphere.
+        # Disable the mesh export: each rep would need a different sphere.
         if bool(ptc.blender):
-            warn("run", "phi_jitter active -> disabling blender mesh export "
+            warn("run", "phi_jitter active -> disabling mesh export "
                         "(per-replicate nucleus radius varies)")
             ptc.blender = False
 
@@ -1161,7 +1175,7 @@ def run(config_path: str, outdir: str = None):
             obj_path = os.path.join(out, f"sphere_R{ptc.nucleus_radius}.obj")
             if not os.path.exists(obj_path):
                 info("mesh", f"writing nucleus sphere -> {os.path.basename(obj_path)}")
-                md.make_blender_sphere(float(ptc.nucleus_radius), obj_path)
+                md.write_ellipsoid_mesh([0.0] * 3, [float(ptc.nucleus_radius)] * 3, obj_path)
             else:
                 info("mesh", f"reusing nucleus sphere -> {os.path.basename(obj_path)}")
 
@@ -1194,7 +1208,7 @@ def run(config_path: str, outdir: str = None):
             )
     elif SIZE == 1:
         device = md.get_device(int(ptc.notice_level), device=str(ptc.device))
-        manifest = _run_sequential(device, ptc, out, n_reps)
+        manifest = _run_sequential(device, ptc, out, n_reps, max_retries)
     elif RANK == 0:
         # Master does no HOOMD work; it only dispatches and collects.
         manifest = _run_master(n_reps, out, max_retries)

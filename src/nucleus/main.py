@@ -20,9 +20,13 @@ The subcommands are:
 
 """
 
+import sys
+import traceback
+
 from docopt import docopt
 from docopt import DocoptExit
 import nucleus.commands as cmd
+from nucleus._log import COMM, is_mpi
 from nucleus.version import __version__
 
 
@@ -40,7 +44,16 @@ def main():
         print("Unknown command.")
         raise DocoptExit()
     command = command_class(command_args, args)
-    command.execute()
+    try:
+        command.execute()
+    except Exception:
+        # Under MPI, one rank failing alone would leave the others waiting
+        # forever: stop them all.
+        if not is_mpi():
+            raise
+        traceback.print_exc()
+        sys.stderr.flush()
+        COMM.Abort(1)
 
 
 if __name__ == "__main__":

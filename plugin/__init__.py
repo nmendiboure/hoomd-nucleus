@@ -2,9 +2,7 @@
 
 Two compiled forces exposed here:
 
-    EllipsoidConfinement   drop-in replacement for the deprecated Python
-                            nucleus.custom.NuclearFields. Soft anchor+exclusion
-                            relative to an ellipsoid quadric.
+    EllipsoidConfinement   soft anchor + exclusion relative to an ellipsoid.
 
     SphericalWallLJ        drop-in replacement for hoomd.md.external.wall.\
                             ForceShiftedLJ on a single inner sphere. Same math
@@ -20,7 +18,6 @@ Usage in run.py:
 
 from __future__ import annotations
 
-import hoomd
 from hoomd.md.force import Force
 
 from . import _ellipsoid
@@ -75,13 +72,7 @@ class EllipsoidConfinement(Force):
             raise ValueError("center and axes must each have length 3")
 
     def _attach_hook(self):
-        # Pick CPU or GPU implementation based on the simulation device.
-        on_gpu = isinstance(self._simulation.device, hoomd.device.GPU)
-        if on_gpu and hasattr(_ellipsoid, "EllipsoidConfinementForceGPU"):
-            cls = _ellipsoid.EllipsoidConfinementForceGPU
-        else:
-            cls = _ellipsoid.EllipsoidConfinementForce
-        self._cpp_obj = cls(
+        self._cpp_obj = _ellipsoid.EllipsoidConfinementForce(
             self._simulation.state._cpp_sys_def,
             self._center,
             self._axes,
@@ -137,12 +128,7 @@ class SphericalWallLJ(Force):
             raise ValueError("radius must be > 0")
 
     def _attach_hook(self):
-        on_gpu = isinstance(self._simulation.device, hoomd.device.GPU)
-        if on_gpu and hasattr(_ellipsoid, "SphericalWallLJForceGPU"):
-            cls = _ellipsoid.SphericalWallLJForceGPU
-        else:
-            cls = _ellipsoid.SphericalWallLJForce
-        self._cpp_obj = cls(
+        self._cpp_obj = _ellipsoid.SphericalWallLJForce(
             self._simulation.state._cpp_sys_def,
             self._radius,
             self._epsilon,

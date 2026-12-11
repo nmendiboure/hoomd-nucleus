@@ -22,9 +22,9 @@ phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
 rabl_cen_shell:        12.7    # r0_cen_spb + 2 sigma
-blender:               true
+blender:               true    # write the nucleus / nucleolus surfaces (.obj); Blender not needed
 notice_level:          2
-device:                cpu     # 'gpu' if the HOOMD build has CUDA/HIP (6k beads x 80 reps)
+device:                cpu
 
 # ─── Nucleolus ─────────────────────────────────────────────── [tunable] ────
 nucleolus_auto_axes:        true

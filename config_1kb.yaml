@@ -39,7 +39,7 @@ phi_jitter_std:           0.015
 
 spb_wall_fraction:     0.95
 rabl_cen_shell:        4.0       # scaled with r0_cen_spb (= 3.0 + ~1 sigma)
-blender:               true
+blender:               true    # write the nucleus / nucleolus surfaces (.obj); Blender not needed
 notice_level:          2
 device:                cpu
 
@@ -130,7 +130,7 @@ dt_langevin:             0.01
 n_run_steps:          400_000
 run_dump_period:       10_000
 production_replicates:    100
-production_overwrite:    true
+production_overwrite:    false    # keep existing trajectories when relaunched
 max_retries:               2
 
 debug_rep_idx:             null

@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=nucleus_job
+#SBATCH --job-name=nucleus
 #SBATCH --output=output_%j.log
 #SBATCH --error=error_%j.log
 #SBATCH --nodes=1
@@ -9,28 +9,22 @@
 #SBATCH --time=0-10:00:00
 #SBATCH --partition=htc
 
-YAML=/sps/lbmc/nmendibo/nucleus-src/config.yaml
-OUTDIR=/sps/lbmc/nmendibo/nucleus-data/
-MAINPY=/sps/lbmc/nmendibo/nucleus-src/src/nucleus/main.py
+# Run on the CC-IN2P3 cluster. Edit the three paths, then, from the
+# hoomd-nucleus folder:  sbatch RUN_HTC_IN2P3.sh
+CONFIG=$SLURM_SUBMIT_DIR/config_2kb.yaml     # which simulation
+OUTDIR=/sps/lbmc/$USER/nucleus-data          # where to write the results
+CONDA_ROOT=$HOME/miniforge3                  # where conda is installed
 
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export NUMEXPR_MAX_THREADS=1
 
-CONDA_ROOT=/pbs/home/n/nmendiboure/miniforge3
-source $CONDA_ROOT/etc/profile.d/conda.sh
+source "$CONDA_ROOT/etc/profile.d/conda.sh"
 conda activate hoomd-nucleus-env
 
-echo "Job started on $(hostname) at $(date)"
-echo "Running on ${SLURM_NTASKS} total tasks"
+echo "Job started on $(hostname) at $(date), ${SLURM_NTASKS} tasks"
 
-# Run with output to local TMPDIR
-mpiexec --bind-to core --map-by core -n ${SLURM_NTASKS} python3 $MAINPY run -i $YAML -o $OUTDIR
+mpiexec --bind-to core --map-by core -n "${SLURM_NTASKS}" \
+    nucleus run -i "$CONFIG" -o "$OUTDIR" || exit 1
 
-if [ $? -ne 0 ]; then
-    echo "HOOMD-BLUE nucleus run command failed. Exiting."
-    exit 1
-fi
-
-
-echo "Run script complete."
+echo "Job finished at $(date)"

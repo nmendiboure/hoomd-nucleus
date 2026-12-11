@@ -1,43 +1,36 @@
 #!/usr/bin/env bash
 #
-# Build and install the hoomd_ellipsoid plugin into the active conda env.
+# Compile the hoomd_ellipsoid plugin (CPU) and install it into the active
+# conda environment. Run it again whenever the environment is recreated.
 #
-# Usage (from the plugin/ directory, with the hoomd-nucleus-env activated):
-#   ./build.sh           # configure + build + install
-#   ./build.sh clean     # wipe build/ first
+#   conda activate hoomd-nucleus-env
+#   ./plugin/build.sh
 #
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
-if [[ "${1:-}" == "clean" ]]; then
-    rm -rf build
-fi
-
-# Locate the active python and the conda prefix. We install the plugin into
-# the same site-packages as hoomd, so `import hoomd_ellipsoid` just works.
-PYTHON=${PYTHON:-$(command -v python)}
-if [[ -z "${PYTHON}" ]]; then
-    echo "Cannot find python. Activate the hoomd-nucleus-env conda env first." >&2
+PYTHON=${PYTHON:-$(command -v python || true)}
+if [[ -z "${PYTHON}" ]] || ! "${PYTHON}" -c "import hoomd" 2>/dev/null; then
+    echo "HOOMD not found. First run:  conda activate hoomd-nucleus-env" >&2
     exit 1
 fi
 
-CONDA_PREFIX_GUESS=$("${PYTHON}" -c "import sys, os; print(os.environ.get('CONDA_PREFIX', sys.prefix))")
+PREFIX=$("${PYTHON}" -c "import sys; print(sys.prefix)")
 SITE_PACKAGES=$("${PYTHON}" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
 
-echo "python:        ${PYTHON}"
-echo "conda prefix:  ${CONDA_PREFIX_GUESS}"
-echo "site-packages: ${SITE_PACKAGES}"
+# Always start clean: a leftover build/ may point to another environment.
+rm -rf build
 
 cmake -B build \
-    -DCMAKE_PREFIX_PATH="${CONDA_PREFIX_GUESS}" \
+    -DCMAKE_PREFIX_PATH="${PREFIX}" \
     -DCMAKE_INSTALL_PREFIX="${SITE_PACKAGES}" \
     -DCMAKE_BUILD_TYPE=Release \
     -DPython_EXECUTABLE="${PYTHON}"
-
-cmake --build build -j"$(nproc)"
+cmake --build build -j
 cmake --install build
 
+cd /
+"${PYTHON}" -c "from hoomd_ellipsoid import EllipsoidConfinement, SphericalWallLJ"
 echo
-echo "Installed hoomd_ellipsoid into ${SITE_PACKAGES}/hoomd_ellipsoid/"
-echo "Try:  ${PYTHON} -c 'from hoomd_ellipsoid import EllipsoidConfinement; print(EllipsoidConfinement)'"
+echo "Plugin OK."

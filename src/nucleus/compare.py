@@ -191,6 +191,15 @@ def compare_balanced_maps(
             return f"{path}::/resolutions/{res}"
         return path
 
+    for path in (sim_cool, exp_cool):
+        if path.endswith(".mcool"):
+            available = [int(u.rsplit("/", 1)[1]) for u in cooler.fileops.list_coolers(path)]
+            if int(resolution) not in available:
+                raise SystemExit(
+                    f"[compare] {path} has no {resolution} bp map. "
+                    f"Available: {sorted(available)}"
+                )
+
     sim_uri = _resolve(sim_cool, resolution)
     exp_uri = _resolve(exp_cool, resolution)
 

@@ -1,8 +1,6 @@
 // EllipsoidConfinementForce.h
 //
-// Native HOOMD force replacing the Python NuclearFields Custom force.
-// Same physics, runs in C++ on CPU; the GPU subclass (in
-// EllipsoidConfinementForceGPU.{h,cu}) runs on the device.
+// Soft ellipsoidal confinement, as a native HOOMD force (CPU only).
 //
 // Two contributions, both gated by the dimensionless quadric
 //
@@ -52,7 +50,7 @@ class EllipsoidConfinementForce : public hoomd::ForceCompute
     //!< Per-typeid bool mask: m_is_exclusion[t] == 1 iff t is excluded.
     std::vector<unsigned int> m_is_exclusion;
 
-    //!< Compute forces on the host. The GPU subclass overrides this.
+    //!< Compute forces on the CPU.
     virtual void computeForces(uint64_t timestep);
     };
 

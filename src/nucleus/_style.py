@@ -17,6 +17,10 @@ import os
 import warnings
 
 import matplotlib as mpl
+
+# Figures are only ever written to files: never open a window.
+mpl.use("Agg")
+
 from matplotlib import font_manager
 
 # Carlito Regular/Bold (SIL Open Font License) ship with the package so the
@@ -81,6 +85,7 @@ def apply_style() -> None:
         "mathtext.rm": font,
         "mathtext.it": f"{font}:italic",
         "mathtext.bf": f"{font}:bold",
+        "mathtext.cal": font,
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
         "svg.fonttype": "none",

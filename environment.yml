@@ -6,46 +6,36 @@ channels:
 dependencies:
   - python=3.11
 
-  # HOOMD: the conda-forge package
+  # Simulation engine, CPU only
   - hoomd=7.0.1=*cpu*
 
-  # Native plugin build chain (compile hoomd_ellipsoid against the conda HOOMD).
+  # To compile the C++ plugin
   - cmake>=3.18
   - cxx-compiler
+  - make
   - eigen=3.4.*
   - pybind11>=2.12
 
-  # MPI: each replicate is one independent process; mpich is the local
-  # implementation, mpi4py exposes COMM_WORLD on the Python side. Same
-  # stack as genomatch.
+  # To run several nuclei in parallel
   - mpich=4.*
   - mpi4py=4.*
 
-  # Numerics + I/O.
+  # Numerics, files, figures
   - gsd=5.0.*
   - h5py=3.11.*
-  - matplotlib=3.9.*
+  - matplotlib-base=3.9.*
   - numpy=2.0.*
   - pyyaml=6.0.*
   - scipy=1.13.*
   - tqdm=4.67.*
 
-  # Visualisation: fresnel is the ray-tracing renderer used by `nucleus render`.
-  # Same upstream as hoomd-blue, native GSD support, free. imageio + the
-  # ffmpeg plugin encode the PNG frame sequence into an .mp4 when
-  # `nucleus render --animate --mp4` is invoked.
+  # Images and movies (nucleus render)
   - fresnel
   - pillow
   - imageio
   - imageio-ffmpeg
 
-  # Notebooks (optional but useful for analysis sessions).
-  - ipython
-  - jupyter
-
-  # Pure-pip dependencies that have no conda-forge equivalent.
   - pip
   - pip:
-      - bpy==4.2.*       # Blender Python API (sphere/ellipsoid OBJ export)
-      - cooler~=0.10     # .cool / .mcool Hi-C file format
-      - docopt~=0.6.2    # CLI argument parsing
+      - cooler~=0.12.1     # Hi-C files (.mcool)
+      - docopt~=0.6.2      # command line

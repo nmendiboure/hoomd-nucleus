@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
-import sys
 
 import hoomd
+import numpy as np
 
 from nucleus._log import MPI, SIZE, info
 
@@ -95,76 +94,39 @@ def get_device(notice_level: int = 2, device: str = "auto"):
 
 
 # ---------------------------------------------------------------------------
-# Blender sphere (optional visualisation mesh)
+# Surface meshes (nucleus sphere, nucleolus ellipsoid) for visualisation
 # ---------------------------------------------------------------------------
 
-def check_blender_installation():
-    try:
-        subprocess.run(["blender", "--version"], capture_output=True, check=True)
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        print("Blender not found — skipping sphere mesh generation.")
-        sys.exit(1)
+def write_ellipsoid_mesh(center, axes, path: str, *, n_lon: int = 128, n_lat: int = 64):
+    """Write an ellipsoid surface as an OBJ file (OVITO, `nucleus render`).
 
-
-def make_blender_sphere(radius: float, path: str):
-    """Generate a smooth sphere mesh via Blender and save as OBJ."""
-    import bpy
-    check_blender_installation()
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.object.delete(use_global=False)
-    bpy.ops.mesh.primitive_uv_sphere_add(
-        segments=256,
-        ring_count=128,
-        radius=radius,
-        location=(0, 0, 0),
-    )
-    bpy.context.view_layer.objects.active = bpy.context.object
-    bpy.context.object.select_set(True)
-    bpy.ops.wm.obj_export(filepath=path)
-    os.remove(path.replace(".obj", ".mtl"))
-    print(f"Sphere mesh saved → {path}")
-
-
-def make_blender_ellipsoid(center, axes, path: str, *, name: str = "nucleolus"):
-    """Generate an ellipsoid mesh via Blender and save it as OBJ.
-
-    The exported vertices are baked in simulation coordinates. For the nucleolus,
-    call this only after build.set_chromosomes(), because auto axes are calibrated
-    there and stored back onto the Protocol object.
+    Vertices are in simulation coordinates (sigma units). A sphere is the case
+    where the three axes are equal. For the nucleolus, call this only after
+    build.set_chromosomes(): the automatic axes are computed there.
     """
-    import bpy
-    import numpy as np
-
-    check_blender_installation()
-
     center = np.asarray(center, dtype=float).reshape(3)
     axes = np.asarray(axes, dtype=float).reshape(3)
     if np.any(axes <= 0.0):
         raise ValueError(f"Ellipsoid axes must be > 0; got {axes}")
 
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.object.delete(use_global=False)
-    bpy.ops.mesh.primitive_uv_sphere_add(
-        segments=256,
-        ring_count=128,
-        radius=1.0,
-        location=tuple(center.tolist()),
-    )
-    obj = bpy.context.object
-    obj.name = str(name)
-    obj.scale = tuple(axes.tolist())
-    bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
+    lat = np.linspace(0.0, np.pi, n_lat + 1)[:, None]
+    lon = np.linspace(0.0, 2.0 * np.pi, n_lon, endpoint=False)[None, :]
+    unit = np.stack([
+        np.sin(lat) * np.cos(lon),
+        np.sin(lat) * np.sin(lon),
+        np.cos(lat) * np.ones_like(lon),
+    ], axis=-1)
+    verts = (center + axes * unit).reshape(-1, 3)
 
-    # Bake scale and translation into the mesh vertices. OVITO then sees an
-    # ellipsoid already centered at the anti-SPB nucleolar position, not a unit
-    # sphere at the origin with an object transform attached.
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-
-    bpy.ops.wm.obj_export(filepath=path)
-    print(
-        "Ellipsoid mesh saved → "
-        f"{path} | center=({center[0]:.3g}, {center[1]:.3g}, {center[2]:.3g}) "
-        f"axes=({axes[0]:.3g}, {axes[1]:.3g}, {axes[2]:.3g})"
-    )
-    os.remove(path.replace(".obj", ".mtl"))
+    with open(path, "w") as f:
+        for x, y, z in verts:
+            f.write(f"v {x:.6f} {y:.6f} {z:.6f}\n")
+        for i in range(n_lat):
+            for j in range(n_lon):
+                k = (j + 1) % n_lon
+                a, b = i * n_lon + j + 1, i * n_lon + k + 1    # OBJ is 1-indexed
+                c, d = a + n_lon, b + n_lon
+                if i > 0:                 # no degenerate triangle at the poles
+                    f.write(f"f {a} {c} {b}\n")
+                if i < n_lat - 1:
+                    f.write(f"f {b} {c} {d}\n")
