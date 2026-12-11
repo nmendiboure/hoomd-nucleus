@@ -32,7 +32,7 @@ conda activate hoomd-nucleus-env
 ## 2. Check that it works
 
 ```bash
-nucleus run -i config_test.yaml
+nucleus run -i configs/config_test.yaml
 ```
 
 This simulates 4 small nuclei, in about 3 minutes. It must end with a line
@@ -40,6 +40,8 @@ This simulates 4 small nuclei, in about 3 minutes. It must end with a line
 number when it starts.
 
 ## 3. Run a simulation
+
+The settings files are in `configs/`:
 
 | File               | 1 bead = | Use it for                           |
 |--------------------|----------|--------------------------------------|
@@ -52,7 +54,7 @@ number when it starts.
 To run several nuclei at the same time:
 
 ```bash
-mpiexec -n 8 nucleus run -i config_2kb.yaml
+mpiexec -n 8 nucleus run -i configs/config_2kb.yaml
 ```
 
 `-n 8` uses 8 cores and simulates 7 nuclei at a time (one core hands out the
@@ -105,7 +107,7 @@ both P(s) curves. It also prints the correlations.
 Copy a config file, edit the copy, and run it:
 
 ```bash
-cp config_2kb.yaml my_test.yaml
+cp configs/config_2kb.yaml configs/my_test.yaml
 ```
 
 Every change to the model gets its own `data/<number>/`, so you never overwrite

@@ -3,7 +3,7 @@
 To install and run the code, see the [README](../README.md). This document
 explains the physics and the choices behind it.
 
-The default values quoted below can differ from those of the `config_*.yaml`
+The default values quoted below can differ from those of the `configs/*.yaml`
 files. When they do, the YAML file is what actually runs.
 
 ---
@@ -203,7 +203,7 @@ HOOMD computes everything in dimensionless ("LJ" or "reduced") units:
 | Temperature     | $k_B T$          | 1             |
 | Time            | $\tau$           | $\sigma\sqrt{m/\varepsilon}$ |
 
-These are the `lj_*` entries in `config.yaml`. **Do not change them.**
+These are the `lj_*` entries of the config files. **Do not change them.**
 They are not knobs — they declare the unit convention.
 
 ### 3.3 Time has no calibrated value by default
@@ -718,7 +718,7 @@ user-level `seed`.
 
 Replicates run in parallel via MPI: rank 0 is a dynamic master, ranks
 1..N-1 are workers. Each rank runs one HOOMD simulation on its own
-process; no shared state. With `mpiexec -n N nucleus run -i config.yaml`,
+process; no shared state. With `mpiexec -n N nucleus run -i configs/config_2kb.yaml`,
 N-1 replicates are in flight at any time.
 
 A retry mechanism captures transient FIRE blow-ups (a particle escaping
@@ -1020,7 +1020,7 @@ same file, it sees the same numbers as our plots.
 ## 13. Parameter reference
 
 Only model-shaping parameters are listed. WCA reduced units, FIRE
-internals, and YAML cosmetics are omitted — see the `config_*.yaml` files for the
+internals, and YAML cosmetics are omitted — see the `configs/*.yaml` files for the
 full set.
 
 ### Geometry

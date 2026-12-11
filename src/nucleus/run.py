@@ -1153,8 +1153,8 @@ def run(config_path: str, outdir: str = None):
                         "(per-replicate nucleus radius varies)")
             ptc.blender = False
 
-    project_dir = os.path.dirname(os.path.abspath(config_path))
-    data = os.path.join(outdir, "data") if outdir else os.path.join(project_dir, "data")
+    # Results go to ./data, where the command is launched, unless -o is given.
+    data = os.path.join(os.path.abspath(outdir or os.getcwd()), "data")
     out = os.path.join(data, barcode)
 
     # --- Setup phase: shared filesystem state, rank 0 only --------------

@@ -1826,7 +1826,7 @@ def make_hic_from_config(config_path: str, outdir: str | None = None):
     ptc = protocol.Protocol(config_path)
     barcode = str(ptc.uid)
 
-    project_dir = os.path.dirname(os.path.abspath(config_path))
-    data = os.path.join(outdir, "data") if outdir else os.path.join(project_dir, "data")
+    # Results go to ./data, where the command is launched, unless -o is given.
+    data = os.path.join(os.path.abspath(outdir or os.getcwd()), "data")
     sim_dir = os.path.join(data, barcode)
     return make_hic_from_directory(sim_dir)

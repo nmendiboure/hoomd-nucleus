@@ -28,7 +28,8 @@ class Run(AbstractCommand):
         -i INPUT, --input INPUT      Path to YAML configuration input file.
 
     Options:
-        -o OUTPUT, --output OUTPUT   Path to the output directory.
+        -o OUTPUT, --output OUTPUT   Results go to OUTPUT/data
+                                     (default: ./data).
     """
 
     def execute(self):

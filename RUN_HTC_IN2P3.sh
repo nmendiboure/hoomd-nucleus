@@ -11,7 +11,7 @@
 
 # Run on the CC-IN2P3 cluster. Edit the three paths, then, from the
 # hoomd-nucleus folder:  sbatch RUN_HTC_IN2P3.sh
-CONFIG=$SLURM_SUBMIT_DIR/config_2kb.yaml     # which simulation
+CONFIG=$SLURM_SUBMIT_DIR/configs/config_2kb.yaml   # which simulation
 OUTDIR=/sps/lbmc/$USER/nucleus-data          # where to write the results
 CONDA_ROOT=$HOME/miniforge3                  # where conda is installed
 
